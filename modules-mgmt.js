@@ -189,7 +189,7 @@
       <div class="card mb-16 no-print">
         <div class="field">
           <label>Search reports</label>
-          <input type="text" placeholder="Search company, contact, designation, description or remarks..." value="${D.esc(f.q || '')}" oninput="IKAN_MGMT.setVisitFilter('q', this.value)">
+          <input id="visit-search-input" type="text" placeholder="Search company, contact, designation, description or remarks..." value="${D.esc(f.q || '')}" oninput="IKAN_MGMT.setVisitSearch(this.value)">
         </div>
         <div class="grid-6">
           ${!isStaff ? `
@@ -247,29 +247,33 @@
         </div>
       </div>
 
-      <div class="card">
+      <div class="card" id="visit-results-card">
         <div class="table-wrap">
           <table>
             <thead>
               <tr><th>Date</th><th>Salesperson</th><th>Company Name</th><th>Company Type</th><th>Meeting Type</th><th class="no-print">Action</th></tr>
             </thead>
-            <tbody>
-              ${list.length ? list.map(v => `
-                <tr>
-                  <td style="white-space:nowrap">${D.fmtDate(v.date)}</td>
-                  <td><strong>${D.esc(v.salespersonName.toUpperCase())}</strong></td>
-                  <td>${D.esc(v.companyName)}</td>
-                  <td>${D.esc(v.companyType || '—')}</td>
-                  <td><span class="badge ${v.meetingType === 'Follow-up Required' ? 'badge-amber' : (v.meetingType === 'Order Received' ? 'badge-green' : 'badge-blue')}">${D.esc(v.meetingType)}</span></td>
-                  <td class="no-print"><button type="button" class="btn-sm" onclick="IKAN_MGMT.viewVisitDetail('${D.esc(v.recordId)}')">View</button></td>
-                </tr>
-              `).join('') : `<tr><td colspan="6" class="muted">No visit records match the selected filters.</td></tr>`}
+            <tbody id="visit-results-tbody">
+              ${renderVisitRows(list)}
             </tbody>
           </table>
         </div>
         <small class="muted mt-12" style="display:block">View opens the complete meeting form, contact information, description, remarks, and GPS Google Maps location. No invoice, PO, or payment details.</small>
       </div>
     `;
+  }
+
+  function renderVisitRows(list) {
+    return list.length ? list.map(v => `
+      <tr>
+        <td style="white-space:nowrap">${D.fmtDate(v.date)}</td>
+        <td><strong>${D.esc(v.salespersonName.toUpperCase())}</strong></td>
+        <td>${D.esc(v.companyName)}</td>
+        <td>${D.esc(v.companyType || '—')}</td>
+        <td><span class="badge ${v.meetingType === 'Follow-up Required' ? 'badge-amber' : (v.meetingType === 'Order Received' ? 'badge-green' : 'badge-blue')}">${D.esc(v.meetingType)}</span></td>
+        <td class="no-print"><button type="button" class="btn-sm" onclick="IKAN_MGMT.viewVisitDetail('${D.esc(v.recordId)}')">View</button></td>
+      </tr>
+    `).join('') : `<tr><td colspan="6" class="muted">No visit records match the selected filters.</td></tr>`;
   }
 
   function viewVisitDetail(recordId) {
@@ -1112,6 +1116,16 @@
   function setVisitFilter(k, v) {
     global.IKAN_APP.updateVisitFilter(k, v);
   }
+  function setVisitSearch(val) {
+    const ctx = global.IKAN_APP.getCtx();
+    ctx.visitFilter.q = val;
+    const tbody = document.getElementById('visit-results-tbody');
+    if (tbody) {
+      tbody.innerHTML = renderVisitRows(getFilteredVisits(ctx));
+    } else {
+      global.IKAN_APP.render();
+    }
+  }
   function resetVisitFilters() {
     global.IKAN_APP.resetVisitFilters();
   }
@@ -1361,6 +1375,7 @@
     stopTvTimer,
     renderAdminConsole,
     setVisitFilter,
+    setVisitSearch,
     resetVisitFilters,
     exportVisitsCsv,
     exportVisitsExcel,

@@ -282,7 +282,7 @@
         </div>
       </div>
 
-      <!-- Desktop Hero Banner -->
+      <!-- Desktop Hero Banner (Single Start/End Work control for the whole portal) -->
       <div class="card card-dark between mb-16 hide-mobile">
         <div class="row">
           ${avatarHtml(spId, 'avatar-lg')}
@@ -296,9 +296,13 @@
         </div>
         <div class="row">
           ${!att
-            ? `<button type="button" class="btn-green" onclick="IKAN_CORE.startWork()">Start Work</button>`
-            : (!att.endTime ? `<button type="button" class="btn-red" onclick="IKAN_CORE.endWork()">End Work</button>` : `<span class="badge badge-slate">Shift Complete</span>`)}
-          <button type="button" class="btn-primary" style="border-color:rgba(255,255,255,0.22)" onclick="IKAN_APP.nav('meeting')">+ Add Meeting</button>
+            ? `<button type="button" class="btn-green btn-lg" onclick="IKAN_CORE.startWork()">Start Work</button>`
+            : (!att.endTime
+              ? `${(att.breaks || []).find(b => !b.end)
+                  ? `<button type="button" class="btn-primary" style="border-color:rgba(255,255,255,0.25)" onclick="IKAN_CORE.toggleBreak()">End Break</button>`
+                  : `<button type="button" class="btn-primary" style="border-color:rgba(255,255,255,0.25)" onclick="IKAN_CORE.toggleBreak()">Lunch Break</button>`}
+                 <button type="button" class="btn-red btn-lg" onclick="IKAN_CORE.endWork()">End Work</button>`
+              : `<span class="badge badge-slate">Shift Complete (${att.startTime} – ${att.endTime})</span>`)}
         </div>
       </div>
 
@@ -434,22 +438,6 @@
             </div>
           </div>
 
-          ${isStaff ? `
-            <div class="grid-2 mb-16">
-              <button type="button" class="btn-primary btn-lg" ${att ? 'disabled' : ''} onclick="IKAN_CORE.startWork()">START WORK</button>
-              <button type="button" class="btn-red btn-lg" ${!att || att.endTime ? 'disabled' : ''} onclick="IKAN_CORE.endWork()">END WORK</button>
-            </div>
-            ${att && !att.endTime ? `
-              <div class="row mb-16">
-                ${openBreak
-                  ? `<button type="button" class="btn-green" onclick="IKAN_CORE.toggleBreak()">End Break (started ${openBreak.start})</button>`
-                  : `<button type="button" onclick="IKAN_CORE.toggleBreak()">Start Break (Flexible Lunch)</button>`}
-                <button type="button" onclick="IKAN_CORE.logManualLocation('Field')">Switch to Field Work</button>
-                <button type="button" onclick="IKAN_CORE.logManualLocation('In office')">Mark Back in Office</button>
-              </div>
-            ` : ''}
-          ` : ''}
-
           <div class="grid-3 mb-12">
             <div class="kpi-card" style="padding:12px">
               <span class="kpi-label">Office hours</span>
@@ -466,7 +454,7 @@
           </div>
 
           <div style="background:var(--green-100);color:var(--green-700);padding:10px 14px;border-radius:9px;font-size:13px;font-weight:600">
-            Time, GPS geofence status, and late calculations update automatically when work is started or ended.
+            ${isStaff ? 'Use Start Work / End Work on Overview — hours, GPS geofence & late minutes calculate automatically here.' : 'Time, GPS geofence status, and late calculations update automatically when work is started or ended.'}
           </div>
         </div>
 
@@ -604,8 +592,7 @@
             </div>
           ` : `
             <div style="padding:20px;background:#f8fafc;border:1px dashed var(--border);border-radius:10px;text-align:center">
-              <p class="muted mb-12">No live movement events recorded yet today. Tracking gaps are shown honestly—no locations are invented.</p>
-              ${isStaff ? `<button type="button" class="btn-primary btn-sm" onclick="IKAN_CORE.startWork()">Start Work &amp; Enable Tracking</button>` : ''}
+              <p class="muted">No live movement events recorded yet today. Tracking starts automatically when you press Start Work on Overview.</p>
             </div>
           `}
         </div>
@@ -779,26 +766,29 @@
           </div>
         </form>
 
-        <!-- Right Panel: Multiple Entries Drafts (Page 8) -->
+        <!-- Right Panel: Today's Submitted Meetings (Clean — no duplicate Add button) -->
         <div class="card stack" style="align-content:start">
-          <div>
-            <h2>Multiple meetings today</h2>
-            <small>Need to log more than one meeting? Add drafts below.</small>
+          <div class="between">
+            <div>
+              <h2>Today’s submitted meetings</h2>
+              <small>After you submit, the form clears automatically for your next visit</small>
+            </div>
+            <span class="badge badge-blue">${submittedToday}</span>
           </div>
-          <div class="stack" style="gap:10px">
-            ${MEETING_DRAFTS.map((dr, idx) => `
-              <div class="draft-card ${idx === ACTIVE_DRAFT_IDX ? 'active' : ''}" onclick="IKAN_CORE.selectDraft(${idx})">
+          ${(() => {
+            const todays = st.visits.filter(v => v.salespersonId === spId && v.date === today);
+            if (!todays.length) return `<p class="muted" style="padding:16px 0">No meetings submitted yet today. Fill out Meeting 01 on the left and click <strong>Submit Meeting Report</strong>.</p>`;
+            return `<div class="stack" style="gap:8px">${todays.map((v, idx) => `
+              <div class="draft-card" onclick="IKAN_MGMT.viewVisitDetail('${D.esc(v.recordId)}')">
                 <div class="between">
-                  <strong>MEETING ${String(submittedToday + idx + 1).padStart(2, '0')}</strong>
-                  ${MEETING_DRAFTS.length > 1 ? `<button type="button" class="btn-sm btn-ghost" onclick="event.stopPropagation();IKAN_CORE.removeDraft(${idx})">Remove</button>` : ''}
+                  <strong>MEETING ${String(todays.length - idx).padStart(2, '0')}</strong>
+                  <span class="badge badge-green">Saved</span>
                 </div>
-                <small>${dr.companyName ? D.esc(dr.companyName) : 'Draft form — click to edit'}</small>
+                <div style="font-size:13px;font-weight:600;margin-top:3px">${D.esc(v.companyName)}</div>
+                <small>${D.esc(v.meetingType)} · ${D.esc(v.personName || '—')}</small>
               </div>
-            `).join('')}
-          </div>
-          <button type="button" class="btn-primary" style="width:100%" onclick="IKAN_CORE.addAnotherMeeting()">+ Add Another Meeting</button>
-          ${MEETING_DRAFTS.length > 1 ? `<button type="button" class="btn-green" style="width:100%" onclick="IKAN_CORE.submitAllDrafts()">Submit All ${MEETING_DRAFTS.length} Meetings</button>` : ''}
-          <small class="muted">Each submitted meeting becomes one permanent visit record in Visit Submission Reports.</small>
+            `).join('')}</div>`;
+          })()}
         </div>
       </div>
     `;

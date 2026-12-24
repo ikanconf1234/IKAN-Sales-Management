@@ -402,6 +402,22 @@
     }
   }
 
+  let LAST_CLOUD_SIG = '';
+  function computeStateSig(s) {
+    return [
+      (s.visits || []).length,
+      (s.attendance || []).length,
+      (s.gpsLogs || []).length,
+      (s.leaveRequests || []).length,
+      (s.tasks || []).length,
+      (s.reviews || []).length,
+      JSON.stringify(s.salesData || {}),
+      JSON.stringify(s.leaveBalances || {}),
+      JSON.stringify(s.leaveRequests || []).length,
+      JSON.stringify(s.tasks || []).length
+    ].join('|');
+  }
+
   async function pullSyncPayload(silent) {
     const url = (STATE.settings.appsScriptUrl || '').trim();
     if (!url) return { ok: false, message: 'No Apps Script URL configured.' };
@@ -410,13 +426,20 @@
       const json = await res.json();
       if (json && json.ok && json.data) {
         const next = json.data;
+        const newSig = computeStateSig(next);
+        const changed = newSig !== LAST_CLOUD_SIG;
+        LAST_CLOUD_SIG = newSig;
         Object.assign(STATE, next, {
           settings: { ...DEFAULT_SETTINGS, ...(STATE.settings || {}), ...(next.settings || {}) },
           passwords: { ...DEFAULT_PASSWORDS, ...(STATE.passwords || {}), ...(next.passwords || {}) },
           leaveBalances: { ...(STATE.leaveBalances || {}), ...(next.leaveBalances || {}) }
         });
         try { localStorage.setItem(STORAGE_KEY, JSON.stringify(STATE)); } catch {}
-        if (global.IKAN_APP && global.IKAN_APP.render) global.IKAN_APP.render();
+        const activeTag = document.activeElement && document.activeElement.tagName;
+        const isTyping = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
+        if ((changed || !silent) && !isTyping && global.IKAN_APP && global.IKAN_APP.render) {
+          global.IKAN_APP.render();
+        }
         return { ok: true, message: 'Loaded latest records from Google Sheets.' };
       }
       return { ok: false, message: json.message || 'Unexpected cloud response.' };
@@ -426,12 +449,12 @@
     }
   }
 
-  // Auto-pull live cloud data on startup and periodically when connected
+  // Auto-pull live cloud data on startup and every 45s (only re-renders when data actually changes)
   if (STATE.settings.appsScriptUrl && STATE.settings.autoSyncEnabled) {
-    setTimeout(() => { void pullSyncPayload(true); }, 600);
+    setTimeout(() => { void pullSyncPayload(true); }, 400);
     setInterval(() => {
       if (document.visibilityState === 'visible') void pullSyncPayload(true);
-    }, 30000);
+    }, 45000);
   }
 
   // Leave calculations for a salesperson
