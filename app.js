@@ -64,9 +64,11 @@
 
     if (!ctx.user) {
       M.stopTvTimer();
+      C.stopAutoGpsWatch();
       root.innerHTML = C.renderLogin(ctx);
       return;
     }
+    C.ensureAutoGpsIfOnDuty();
 
     if (ctx.page === 'tv' && ctx.user.role !== 'salesperson') {
       root.innerHTML = M.renderTvScreen(ctx);

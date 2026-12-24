@@ -388,7 +388,12 @@
       });
       const json = await res.json();
       if (json && json.ok && json.data) {
-        Object.assign(STATE, json.data);
+        const next = json.data;
+        Object.assign(STATE, next, {
+          settings: { ...DEFAULT_SETTINGS, ...(STATE.settings || {}), ...(next.settings || {}) },
+          passwords: { ...DEFAULT_PASSWORDS, ...(STATE.passwords || {}), ...(next.passwords || {}) },
+          leaveBalances: { ...(STATE.leaveBalances || {}), ...(next.leaveBalances || {}) }
+        });
         try { localStorage.setItem(STORAGE_KEY, JSON.stringify(STATE)); } catch {}
       }
       return { ok: Boolean(json && json.ok), message: json.message || 'Synced to Google Sheets.' };
@@ -404,7 +409,12 @@
       const res = await fetch(url + '?action=getAll');
       const json = await res.json();
       if (json && json.ok && json.data) {
-        Object.assign(STATE, json.data);
+        const next = json.data;
+        Object.assign(STATE, next, {
+          settings: { ...DEFAULT_SETTINGS, ...(STATE.settings || {}), ...(next.settings || {}) },
+          passwords: { ...DEFAULT_PASSWORDS, ...(STATE.passwords || {}), ...(next.passwords || {}) },
+          leaveBalances: { ...(STATE.leaveBalances || {}), ...(next.leaveBalances || {}) }
+        });
         try { localStorage.setItem(STORAGE_KEY, JSON.stringify(STATE)); } catch {}
         if (global.IKAN_APP && global.IKAN_APP.render) global.IKAN_APP.render();
         return { ok: true, message: 'Loaded latest records from Google Sheets.' };

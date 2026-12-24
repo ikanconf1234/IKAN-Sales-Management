@@ -568,11 +568,14 @@
         <div class="card">
           <div class="between mb-12">
             <div>
-              <h2>Office Geofence &amp; Live GPS Map</h2>
+              <h2>Office Geofence &amp; Automatic Live GPS</h2>
               <small>IKAN Office (${st.settings.officeLat}, ${st.settings.officeLng}) · Radius ${st.settings.geofenceRadiusM}m</small>
             </div>
-            ${isStaff ? `<button type="button" class="btn-primary btn-sm" onclick="IKAN_CORE.captureLiveGps()">Capture GPS Now</button>` : ''}
+            ${isStaff ? (att && !att.endTime
+              ? `<span class="badge ${LAST_GPS_STATE.status === 'active' ? 'badge-green' : 'badge-amber'}">${LAST_GPS_STATE.status === 'active' ? 'AUTO GPS ACTIVE' : 'GPS WAITING'}</span>`
+              : `<span class="badge badge-slate">Auto-starts on Start Work</span>`) : ''}
           </div>
+          ${isStaff && LAST_GPS_STATE.note ? `<div class="mb-12" style="font-size:12.5px;padding:8px 12px;border-radius:8px;background:${LAST_GPS_STATE.status === 'denied' ? 'var(--danger-100)' : 'var(--blue-100)'};color:${LAST_GPS_STATE.status === 'denied' ? 'var(--danger-700)' : '#1d5d96'}"><strong>GPS Status:</strong> ${D.esc(LAST_GPS_STATE.note)}</div>` : ''}
           ${renderGeoMap(allPins, { height: 320 })}
           <div class="row mt-12">
             <span class="badge badge-green">AUTOMATIC GEOFENCE</span>
@@ -1108,8 +1111,114 @@
   }
 
   // =========================================================
-  // CORE ACTIONS (Attendance, GPS, Meeting Form, Leave)
+  // CORE ACTIONS (Attendance, Automatic Live GPS Watch, Meeting Form, Leave)
   // =========================================================
+  let GPS_WATCH_ID = null;
+  let LAST_GPS_LOG_AT = 0;
+  let LAST_GPS_STATE = { status: 'idle', note: '' }; // 'idle' | 'active' | 'denied' | 'unavailable'
+
+  function stopAutoGpsWatch() {
+    if (GPS_WATCH_ID != null && navigator.geolocation) {
+      navigator.geolocation.clearWatch(GPS_WATCH_ID);
+      GPS_WATCH_ID = null;
+    }
+    LAST_GPS_STATE = { status: 'idle', note: 'Stopped (off duty)' };
+  }
+
+  function handleAutoGpsPoint(coords, forceLog) {
+    const user = global.IKAN_APP && global.IKAN_APP.getUser();
+    if (!user || user.role !== 'salesperson') { stopAutoGpsWatch(); return; }
+    const att = D.getTodayAttendance(user.id);
+    if (!att || att.endTime) { stopAutoGpsWatch(); return; }
+
+    const st = D.getState();
+    const lat = Number(coords.latitude).toFixed(6);
+    const lng = Number(coords.longitude).toFixed(6);
+    const dist = D.distanceMetres(Number(lat), Number(lng), Number(st.settings.officeLat), Number(st.settings.officeLng));
+    const inside = dist <= Number(st.settings.geofenceRadiusM || 100);
+    const prevInside = att.insideOffice;
+    const nowMs = Date.now();
+    const transitioned = prevInside !== undefined && prevInside !== inside;
+
+    LAST_GPS_STATE = { status: 'active', note: inside ? `Inside IKAN Office (${dist}m)` : `Field location (${dist}m from office)` };
+    att.lastGpsOk = true;
+    att.lastLat = lat;
+    att.lastLng = lng;
+    att.insideOffice = inside;
+
+    // Auto-detect office exit / return across the geofence boundary
+    if (transitioned) {
+      const t = D.nowTimeHm();
+      if (!inside) {
+        att.workLocation = 'Field';
+        att.events.push({ time: t, label: `Office exit detected (${dist}m away)`, mode: 'AUTO', lat, lng });
+        st.gpsLogs.unshift({ id: D.uid('gps'), salespersonId: user.id, date: D.todayIso(), time: t, lat, lng, insideOffice: false, distanceM: dist, label: 'Office exit detected' });
+      } else {
+        att.workLocation = 'In office';
+        att.events.push({ time: t, label: 'Office return detected', mode: 'AUTO', lat, lng });
+        st.gpsLogs.unshift({ id: D.uid('gps'), salespersonId: user.id, date: D.todayIso(), time: t, lat, lng, insideOffice: true, distanceM: dist, label: 'Office return detected' });
+      }
+      LAST_GPS_LOG_AT = nowMs;
+      D.saveState();
+      if (global.IKAN_APP && global.IKAN_APP.render) global.IKAN_APP.render();
+      return;
+    }
+
+    // Periodic automatic checkpoint every 60 seconds or on initial check-in
+    if (forceLog || nowMs - LAST_GPS_LOG_AT >= 60000) {
+      const t = D.nowTimeHm();
+      att.workLocation = inside ? (att.workLocation === 'Field' ? 'Office & field' : 'In office') : 'Field';
+      if (!forceLog && !inside) att.outsideMinutes = (att.outsideMinutes || 0) + 1;
+      if (forceLog) {
+        att.events.push({ time: t, label: inside ? 'Inside IKAN Office geofence' : `Started from field (${dist}m from office)`, mode: 'AUTO', lat, lng });
+      }
+      st.gpsLogs.unshift({
+        id: D.uid('gps'), salespersonId: user.id, date: D.todayIso(), time: t,
+        lat, lng, insideOffice: inside, distanceM: dist,
+        label: forceLog ? 'Auto GPS active' : (inside ? 'In office (auto)' : 'Field movement (auto)')
+      });
+      if (st.gpsLogs.length > 300) st.gpsLogs.length = 300;
+      LAST_GPS_LOG_AT = nowMs;
+      D.saveState();
+      if (global.IKAN_APP && global.IKAN_APP.render) global.IKAN_APP.render();
+    }
+  }
+
+  function startAutoGpsWatch() {
+    if (!navigator.geolocation) {
+      LAST_GPS_STATE = { status: 'unavailable', note: 'Device GPS unavailable' };
+      return;
+    }
+    if (GPS_WATCH_ID != null) return;
+    let firstFix = true;
+    LAST_GPS_STATE = { status: 'active', note: 'Connecting to GPS...' };
+    GPS_WATCH_ID = navigator.geolocation.watchPosition(
+      pos => {
+        const isFirst = firstFix;
+        firstFix = false;
+        handleAutoGpsPoint(pos.coords, isFirst);
+      },
+      err => {
+        LAST_GPS_STATE = {
+          status: err && err.code === 1 ? 'denied' : 'unavailable',
+          note: err && err.code === 1
+            ? 'Browser location permission blocked — click the lock icon in the address bar and set Location to Allow'
+            : 'GPS signal unavailable — tracking gap recorded honestly'
+        };
+        if (global.IKAN_APP && global.IKAN_APP.render) global.IKAN_APP.render();
+      },
+      { enableHighAccuracy: true, maximumAge: 15000, timeout: 15000 }
+    );
+  }
+
+  function ensureAutoGpsIfOnDuty() {
+    const user = global.IKAN_APP && global.IKAN_APP.getUser();
+    if (!user || user.role !== 'salesperson') { stopAutoGpsWatch(); return; }
+    const att = D.getTodayAttendance(user.id);
+    if (att && !att.endTime) startAutoGpsWatch();
+    else stopAutoGpsWatch();
+  }
+
   function tryGeolocate(callback) {
     if (!navigator.geolocation) {
       callback(null);
@@ -1118,7 +1227,7 @@
     navigator.geolocation.getCurrentPosition(
       pos => callback({ lat: pos.coords.latitude.toFixed(6), lng: pos.coords.longitude.toFixed(6) }),
       () => callback(null),
-      { enableHighAccuracy: true, timeout: 6000, maximumAge: 30000 }
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 30000 }
     );
   }
 
@@ -1145,21 +1254,9 @@
     };
     st.attendance.unshift(rec);
     D.saveState(`${user.name} started work at ${time}`, user.name);
-    toast(lateMins > 0 ? `Work started at ${time} (${lateMins} min late recorded)` : `Work started at ${time} — On time!`);
+    toast(lateMins > 0 ? `Work started at ${time} (${lateMins} min late) · Auto GPS enabled` : `Work started at ${time} — On time · Auto GPS enabled`);
+    startAutoGpsWatch();
     global.IKAN_APP.render();
-
-    // Non-blocking GPS check
-    tryGeolocate(coords => {
-      if (!coords) return;
-      const dist = D.distanceMetres(Number(coords.lat), Number(coords.lng), st.settings.officeLat, st.settings.officeLng);
-      const inside = dist <= Number(st.settings.geofenceRadiusM || 100);
-      rec.lastGpsOk = true;
-      rec.workLocation = inside ? 'In office' : 'Field';
-      rec.events.push({ time: D.nowTimeHm(), label: inside ? 'Inside IKAN Office geofence' : `Started from field (${dist}m from office)`, mode: 'AUTO', lat: coords.lat, lng: coords.lng });
-      st.gpsLogs.unshift({ id: D.uid('gps'), salespersonId: user.id, date: today, time: D.nowTimeHm(), lat: coords.lat, lng: coords.lng, insideOffice: inside, distanceM: dist, label: 'Start Work GPS' });
-      D.saveState();
-      global.IKAN_APP.render();
-    });
   }
 
   function endWork() {
@@ -1170,9 +1267,10 @@
     const time = D.nowTimeHm();
     (att.breaks || []).forEach(b => { if (!b.end) b.end = time; });
     att.endTime = time;
-    att.events.push({ time, label: 'End Work · GPS tracking stopped', mode: 'MANUAL' });
+    att.events.push({ time, label: 'End Work · Automatic GPS tracking stopped', mode: 'MANUAL' });
+    stopAutoGpsWatch();
     D.saveState(`${user.name} ended work at ${time}`, user.name);
-    toast(`Work ended at ${time}. Have a great evening!`);
+    toast(`Work ended at ${time}. Automatic GPS stopped.`);
     global.IKAN_APP.render();
   }
 
@@ -1463,6 +1561,8 @@
     computeAttendanceDurations,
     startWork,
     endWork,
+    ensureAutoGpsIfOnDuty,
+    stopAutoGpsWatch,
     toggleBreak,
     logManualLocation,
     captureLiveGps,
