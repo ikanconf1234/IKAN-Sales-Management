@@ -158,9 +158,9 @@
       ? 'Sales Team<br>Portal'
       : (isMgmtOnly ? 'Management<br>Dashboard' : 'Sales &amp; Employee<br>Management System');
     const portalDesc = isSalesOnly
-      ? 'Building relationships. Driving growth.'
+      ? 'Less Manual Work. More Productivity.'
       : (isMgmtOnly
-        ? 'Empowering leadership. Driving performance.'
+        ? 'One Platform. Complete Tracking.'
         : 'One connected workspace for daily sales activity, attendance, GPS visits, leave management, and team performance.');
     const signInSub = isSalesOnly
       ? 'Sign in with your IKAN salesperson credentials'
@@ -232,143 +232,228 @@
   }
 
   // =========================================================
-  // SALESPERSON OVERVIEW (Page 5 — Desktop + Mobile Quick View)
+  // SALESPERSON OVERVIEW (4-Action Dynamic Employee Dashboard — Sections 1–4)
   // =========================================================
+  function fmtElapsedLive(startHm, endHm) {
+    if (!startHm) return '00:00:00';
+    const [h1, m1] = startHm.split(':').map(Number);
+    const nowU = new Date(Date.now() + 4 * 3600 * 1000);
+    let totalSec;
+    if (endHm) {
+      const [h2, m2] = endHm.split(':').map(Number);
+      totalSec = Math.max(0, ((h2 * 60 + m2) - (h1 * 60 + m1)) * 60);
+    } else {
+      const curSec = nowU.getUTCHours() * 3600 + nowU.getUTCMinutes() * 60 + nowU.getUTCSeconds();
+      totalSec = Math.max(0, curSec - (h1 * 3600 + m1 * 60));
+    }
+    const hh = String(Math.floor(totalSec / 3600)).padStart(2, '0');
+    const mm = String(Math.floor((totalSec % 3600) / 60)).padStart(2, '0');
+    const ss = String(totalSec % 60).padStart(2, '0');
+    return `${hh}:${mm}:${ss}`;
+  }
+
+  function fmtMeetingElapsed(startedAtMs) {
+    if (!startedAtMs) return '00:00:00';
+    const sec = Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000));
+    const hh = String(Math.floor(sec / 3600)).padStart(2, '0');
+    const mm = String(Math.floor((sec % 3600) / 60)).padStart(2, '0');
+    const ss = String(sec % 60).padStart(2, '0');
+    return `${hh}:${mm}:${ss}`;
+  }
+
+  let LIVE_CLOCK_TIMER = null;
+  function startLiveTimers() {
+    if (LIVE_CLOCK_TIMER) return;
+    LIVE_CLOCK_TIMER = setInterval(() => {
+      const user = global.IKAN_APP && global.IKAN_APP.getUser();
+      if (!user || user.role !== 'salesperson') return;
+      const att = D.getTodayAttendance(user.id);
+      const wt = document.getElementById('live-work-timer');
+      if (wt && att && !att.endTime) wt.textContent = fmtElapsedLive(att.startTime, '');
+      const mt = document.getElementById('live-meeting-timer');
+      const activeMtg = D.getState().activeMeetings && D.getState().activeMeetings[user.id];
+      if (mt && activeMtg) mt.textContent = fmtMeetingElapsed(activeMtg.startedAtMs);
+    }, 1000);
+  }
+
   function renderSalesOverview(ctx) {
+    startLiveTimers();
     const st = D.getState();
     const spId = ctx.user.id;
     const spName = ctx.user.name;
     const today = D.todayIso();
     const att = D.getTodayAttendance(spId);
-    const status = D.getEmployeeStatus(spId);
+    const activeMtg = st.activeMeetings && st.activeMeetings[spId];
+    const openBreak = att && !att.endTime && (att.breaks || []).find(b => !b.end);
+    const status = D.getEmployeeStatus(spId, LAST_GPS_STATE);
     const todayVisits = st.visits.filter(v => v.salespersonId === spId && v.date === today);
-    const yearVisits = st.visits.filter(v => v.salespersonId === spId && (ctx.year === 'All years' || v.date.startsWith(ctx.year)));
-    const leaveSum = D.getLeaveSummary(spId, '2027');
-    const upcomingLeave = st.leaveRequests.find(r => r.salespersonId === spId && r.status === 'Approved' && r.endDate >= today);
+    const pendingReps = (st.pendingReports || []).filter(r => r.salespersonId === spId);
     const openTasks = st.tasks.filter(t => t.salespersonId === spId && t.status !== 'Completed');
+    const leaveSum = D.getLeaveSummary(spId, '2027');
+    const summary = D.computeWorkdaySummary(att);
 
     const mapPins = [
-      ...st.gpsLogs.filter(g => g.salespersonId === spId && g.date === today).map(g => ({ lat: g.lat, lng: g.lng, label: g.label || 'GPS Check', color: '#16a34a' })),
-      ...yearVisits.filter(v => v.latitude && v.longitude).slice(0, 6).map(v => ({ lat: v.latitude, lng: v.longitude, label: v.companyName, color: '#2563eb' }))
+      ...st.gpsLogs.filter(g => g.salespersonId === spId && g.date === today).slice(0, 6).map(g => ({ lat: g.lat, lng: g.lng, label: g.label || 'GPS Check', color: '#16a34a' })),
+      ...todayVisits.filter(v => v.latitude && v.longitude).map(v => ({ lat: v.latitude, lng: v.longitude, label: v.companyName, color: '#2563eb' }))
     ];
 
     const hour = Number(D.nowTimeHm().slice(0, 2));
     const greeting = hour < 12 ? 'Good morning' : (hour < 17 ? 'Good afternoon' : 'Good evening');
+    const gpsSummaryText = status.code === 'leave'
+      ? 'Tracking paused (On Leave)'
+      : (!att ? 'Starts automatically on Start Work' : (att.endTime ? 'Stopped (Work Completed)' : (LAST_GPS_STATE.note || (att.lastLocationLabel || 'GPS active'))));
+
+    // Dynamic Primary Action Buttons (Section 1 & 4 — only show relevant actions!)
+    function primaryButtonsHtml(largeMobile) {
+      const sz = largeMobile ? 'btn-lg' : '';
+      if (status.code === 'leave') {
+        return `<span class="badge badge-amber">Approved Leave Today · Tracking Off</span>`;
+      }
+      if (!att) {
+        return `<button type="button" class="btn-green btn-lg" onclick="IKAN_CORE.startWork()">Start Work</button>`;
+      }
+      if (att.endTime) {
+        return `<span class="badge badge-slate">Work Completed (${att.startTime} – ${att.endTime})</span>`;
+      }
+      if (activeMtg) {
+        return `<button type="button" class="btn-green btn-lg" onclick="IKAN_CORE.finishMeeting()">Finish &amp; Submit Meeting</button>`;
+      }
+      if (openBreak) {
+        return `<button type="button" class="btn-green btn-lg" onclick="IKAN_CORE.toggleBreak()">End Break (${openBreak.start})</button>`;
+      }
+      return `
+        <button type="button" class="btn-primary ${sz}" style="border-color:rgba(255,255,255,0.28)" onclick="IKAN_CORE.openStartMeetingModal()">Start Meeting</button>
+        <button type="button" class="topbar-btn" onclick="IKAN_CORE.toggleBreak()">Start Break</button>
+        <button type="button" class="btn-red ${sz}" onclick="IKAN_CORE.endWork()">End Work</button>
+      `;
+    }
 
     return `
-      <!-- Mobile Quick-Control Card (Matches Page 5 phone mockup on small screens) -->
+      <!-- Mobile Dynamic Control Card -->
       <div class="mobile-quick-card">
         <div class="mobile-quick-head between">
           <div>
             <strong>IKAN</strong>
-            <div style="font-size:12px;color:#b8cfe5">${D.esc(spName.toUpperCase())} | Sales</div>
+            <div style="font-size:12px;color:#b8cfe5">${D.esc(spName.toUpperCase())} · Sales</div>
           </div>
           <span class="badge ${status.badge}">${D.esc(status.label)}</span>
         </div>
         <div class="mobile-quick-body">
-          <div style="font-size:28px;font-weight:800;color:var(--navy-900)">${att ? att.startTime : 'Not started'}</div>
-          <small>${att ? 'Work started today' : 'Shift: 07:00 – 16:30 · 15m grace'}</small>
-          ${!att
-            ? `<button type="button" class="btn-primary btn-lg" onclick="IKAN_CORE.startWork()">Start Work</button>`
-            : (!att.endTime
-              ? `<button type="button" class="btn-primary btn-lg" onclick="IKAN_APP.nav('meeting')">Start Meeting</button>
-                 <button type="button" class="btn-red btn-lg" onclick="IKAN_CORE.endWork()">End Work</button>`
-              : `<span class="badge badge-slate">Shift completed at ${att.endTime}</span>`)}
-          <div class="stack" style="gap:8px;margin-top:6px">
-            <button type="button" onclick="IKAN_APP.nav('meeting')">Daily Meetings (${todayVisits.length} today)</button>
-            <button type="button" onclick="IKAN_APP.nav('leave')">Leave &amp; Vacation (${leaveSum.available}d left)</button>
-            <button type="button" onclick="IKAN_APP.nav('reports')">Visit Reports (${yearVisits.length})</button>
+          <div class="between">
+            <div>
+              <small>Working Timer</small>
+              <div style="font-size:26px;font-weight:800;font-variant-numeric:tabular-nums;color:var(--navy-900)">${att ? fmtElapsedLive(att.startTime, att.endTime) : '00:00:00'}</div>
+            </div>
+            <div style="text-align:right">
+              <small>Check-in</small>
+              <div style="font-weight:700">${att ? att.startTime : '—'}</div>
+            </div>
           </div>
+          ${activeMtg ? `<div style="background:var(--blue-100);color:#1d5d96;padding:8px 12px;border-radius:8px;font-size:13px;font-weight:600">In Meeting: ${D.esc(activeMtg.customerName || 'Customer')} · ${fmtMeetingElapsed(activeMtg.startedAtMs)}</div>` : ''}
+          ${primaryButtonsHtml(true)}
         </div>
       </div>
 
-      <!-- Desktop Hero Banner (Single Start/End Work control for the whole portal) -->
+      <!-- Desktop Dynamic Hero Control (Only shows active relevant actions) -->
       <div class="card card-dark between mb-16 hide-mobile">
         <div class="row">
           ${avatarHtml(spId, 'avatar-lg')}
           <div>
             <div class="row" style="gap:8px">
-              <h2 style="font-size:22px">${greeting}, ${D.esc(spName)}</h2>
+              <h2 style="font-size:21px">${greeting}, ${D.esc(spName)}</h2>
               <span class="badge ${status.badge}"><span class="dot ${status.dot}"></span>${D.esc(status.label)}</span>
             </div>
-            <small>Shift 07:00 – 16:30 (Mon–Fri) · Flexible lunch included · 15-min morning grace period</small>
+            <small>
+              ${activeMtg
+                ? `In Meeting with <strong>${D.esc(activeMtg.customerName || 'Customer')}</strong> · Elapsed: <strong id="live-meeting-timer" style="font-variant-numeric:tabular-nums">${fmtMeetingElapsed(activeMtg.startedAtMs)}</strong>`
+                : `GPS: ${D.esc(gpsSummaryText)}${st.lastSyncAt ? ' · Last sync ' + D.esc(st.lastSyncAt) : ''}`}
+            </small>
           </div>
         </div>
-        <div class="row">
-          ${!att
-            ? `<button type="button" class="btn-green btn-lg" onclick="IKAN_CORE.startWork()">Start Work</button>`
-            : (!att.endTime
-              ? `${(att.breaks || []).find(b => !b.end)
-                  ? `<button type="button" class="btn-primary" style="border-color:rgba(255,255,255,0.25)" onclick="IKAN_CORE.toggleBreak()">End Break</button>`
-                  : `<button type="button" class="btn-primary" style="border-color:rgba(255,255,255,0.25)" onclick="IKAN_CORE.toggleBreak()">Lunch Break</button>`}
-                 <button type="button" class="btn-red btn-lg" onclick="IKAN_CORE.endWork()">End Work</button>`
-              : `<span class="badge badge-slate">Shift Complete (${att.startTime} – ${att.endTime})</span>`)}
-        </div>
+        <div class="row">${primaryButtonsHtml(false)}</div>
       </div>
 
-      <!-- Top 3 KPI Cards (Page 5) -->
-      <div class="grid-4 mb-16">
+      <!-- Pending Meeting Reports Banner (if any unfinished draft exists) -->
+      ${pendingReps.length ? `
+        <div class="card mb-16" style="border-left:4px solid var(--amber-700);background:#fffbeb">
+          <div class="between">
+            <div>
+              <strong>${pendingReps.length} Pending Meeting Report(s)</strong>
+              <div class="muted">Finished meeting waiting for details &amp; submission: ${D.esc(pendingReps.map(r => r.companyName || 'Unnamed customer').join(', '))}</div>
+            </div>
+            <button type="button" class="btn-primary btn-sm" onclick="IKAN_CORE.resumePendingReport('${D.esc(pendingReps[0].id)}')">Complete &amp; Submit →</button>
+          </div>
+        </div>
+      ` : ''}
+
+      <!-- Essential Daily KPI Cards (Section 4) -->
+      <div class="grid-6 mb-16">
         <div class="kpi-card">
-          <span class="kpi-label">Office In</span>
-          <span class="kpi-val">${att ? att.startTime : '—'}</span>
-          <span class="kpi-sub">${att ? (att.lateMinutes > 0 ? `<span style="color:var(--red-600);font-weight:700">${att.lateMinutes} min late</span>` : 'On time (≤ 07:15)') : 'Not checked in today'}</span>
+          <span class="kpi-label">Work Timer</span>
+          <span class="kpi-val" id="live-work-timer" style="font-size:21px;font-variant-numeric:tabular-nums">${att ? fmtElapsedLive(att.startTime, att.endTime) : '00:00:00'}</span>
+          <span class="kpi-sub">${att && att.endTime ? 'Completed' : (att ? 'Running live' : 'Not started')}</span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">Meetings Today</span>
-          <span class="kpi-val">${String(todayVisits.length).padStart(2, '0')}</span>
-          <span class="kpi-sub">${yearVisits.length} total visits (${D.esc(ctx.year)})</span>
+          <span class="kpi-label">Check-In</span>
+          <span class="kpi-val" style="font-size:22px">${att ? att.startTime : '—'}</span>
+          <span class="kpi-sub">${att ? (att.lateMinutes > 0 ? `<span style="color:var(--red-600);font-weight:700">${att.lateMinutes}m late</span>` : 'On time') : 'Shift 07:00'}</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Today’s Meetings</span>
+          <span class="kpi-val" style="font-size:22px">${String(todayVisits.length).padStart(2, '0')}</span>
+          <span class="kpi-sub">Submitted today</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Pending Reports</span>
+          <span class="kpi-val" style="font-size:22px;color:${pendingReps.length ? 'var(--amber-700)' : 'inherit'}">${String(pendingReps.length).padStart(2, '0')}</span>
+          <span class="kpi-sub">${pendingReps.length ? 'Drafts saved' : 'All caught up'}</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Pending Tasks</span>
+          <span class="kpi-val" style="font-size:22px">${String(openTasks.length).padStart(2, '0')}</span>
+          <span class="kpi-sub">${openTasks.filter(t => t.dueDate && t.dueDate < today).length} overdue</span>
         </div>
         <div class="kpi-card">
           <span class="kpi-label">Leave Balance</span>
-          <span class="kpi-val">${leaveSum.available} days</span>
-          <span class="kpi-sub">${leaveSum.hrConfirmed ? 'HR verified' : 'Pending HR opening balance'}</span>
-        </div>
-        <div class="kpi-card">
-          <span class="kpi-label">Open Tasks</span>
-          <span class="kpi-val">${String(openTasks.length).padStart(2, '0')}</span>
-          <span class="kpi-sub">${openTasks.filter(t => t.dueDate && t.dueDate < today).length} overdue</span>
+          <span class="kpi-val" style="font-size:22px">${leaveSum.available}d</span>
+          <span class="kpi-sub">${leaveSum.hrConfirmed ? 'HR verified' : 'Pending HR'}</span>
         </div>
       </div>
 
-      <!-- Live Location + Today's Work (Page 5) -->
-      <div class="grid-asymmetric mb-16">
+      <!-- Daily Activity Summary (shown clearly when shift ended or on duty) + Live Map -->
+      <div class="grid-asymmetric">
         <div class="card">
           <div class="between mb-12">
             <div>
               <h2>Live location</h2>
-              <small>Office boundary &amp; recorded customer GPS pins</small>
+              <small>${D.esc(gpsSummaryText)}</small>
             </div>
-            <button type="button" class="btn-sm" onclick="IKAN_APP.nav('location')">Full GPS view →</button>
+            <button type="button" class="btn-sm" onclick="IKAN_APP.nav('location')">Activity timeline →</button>
           </div>
-          ${renderGeoMap(mapPins, { height: 260 })}
+          ${renderGeoMap(mapPins, { height: 245 })}
         </div>
 
-        <div class="card stack" style="justify-content:space-between">
-          <div class="stack" style="gap:10px">
-            <div class="between">
-              <h2>Today’s work</h2>
-              <span class="badge badge-blue">${D.fmtDate(today)}</span>
-            </div>
-            <div style="border-top:1px solid var(--border);padding-top:10px" class="stack">
-              ${todayVisits.length
-                ? todayVisits.map((v, i) => `
-                  <div class="between" style="padding:7px 0;border-bottom:1px solid #edf2f7">
-                    <strong>Meeting ${String(i + 1).padStart(2, '0')}</strong>
-                    <span>${D.esc(v.companyName)}</span>
-                  </div>
-                `).join('')
-                : `<p class="muted" style="padding:8px 0;border-bottom:1px solid #edf2f7">No customer meetings submitted yet today.</p>`}
-              <div class="between" style="padding:6px 0;border-bottom:1px solid #edf2f7">
-                <strong>Attendance</strong>
-                <span>${D.esc(status.label)}</span>
-              </div>
-              <div class="between" style="padding:6px 0">
-                <strong>Upcoming leave</strong>
-                <span>${upcomingLeave ? `${D.fmtDate(upcomingLeave.startDate)} – ${D.fmtDate(upcomingLeave.endDate)}` : 'None scheduled'}</span>
-              </div>
-            </div>
+        <div class="card stack" style="align-content:start">
+          <div class="between">
+            <h2>Today’s summary</h2>
+            <span class="badge badge-blue">${D.fmtDate(today)}</span>
           </div>
-          <button type="button" class="btn-primary btn-lg" style="width:100%" onclick="IKAN_APP.nav('meeting')">+ Add Meeting</button>
+          <div class="grid-2" style="gap:10px">
+            <div class="kpi-card" style="padding:10px"><span class="kpi-label">Office</span><strong>${D.fmtDuration(summary.office)}</strong></div>
+            <div class="kpi-card" style="padding:10px"><span class="kpi-label">Meetings</span><strong>${D.fmtDuration(summary.meeting)}</strong></div>
+            <div class="kpi-card" style="padding:10px"><span class="kpi-label">Travel</span><strong>${D.fmtDuration(summary.travel)}${summary.travelKm > 0 ? ` · ${summary.travelKm} km` : ''}</strong></div>
+            <div class="kpi-card" style="padding:10px"><span class="kpi-label">Break (Incl.)</span><strong>${D.fmtDuration(summary.breakMins)}</strong></div>
+          </div>
+          <div style="border-top:1px solid var(--border);padding-top:10px" class="stack">
+            ${todayVisits.length
+              ? todayVisits.slice(0, 4).map((v, i) => `
+                <div class="between" style="font-size:13px">
+                  <strong>Meeting ${String(todayVisits.length - i).padStart(2, '0')}</strong>
+                  <span>${D.esc(v.companyName)}</span>
+                </div>
+              `).join('')
+              : `<small class="muted">No meetings submitted yet today. Use <strong>Start Meeting</strong> above when arriving at a customer.</small>`}
+          </div>
         </div>
       </div>
     `;
@@ -378,16 +463,7 @@
   // 01 · DAILY WORK ATTENDANCE (Page 6)
   // =========================================================
   function computeAttendanceDurations(att) {
-    if (!att || !att.startTime) return { elapsed: 0, office: 0, outside: 0, net: 0, breakMins: 0 };
-    const endRef = att.endTime || D.nowTimeHm();
-    const elapsed = D.minsBetween(att.startTime, endRef);
-    const breakMins = (att.breaks || []).reduce((acc, b) => acc + D.minsBetween(b.start, b.end || endRef), 0);
-    const outside = att.outsideMinutes != null ? att.outsideMinutes : 0;
-    const office = Math.max(0, elapsed - outside);
-    // Per IKAN policy: flexible lunch is INCLUDED in working hours (no lunch deduction)
-    // Only morning late delay (> 07:15) is flagged for deduction from scheduled hours
-    const net = Math.max(0, elapsed);
-    return { elapsed, office, outside, net, breakMins };
+    return D.computeWorkdaySummary(att);
   }
 
   function renderAttendance(ctx) {
@@ -762,16 +838,34 @@
           </div>
 
           <div class="row">
+            <button type="button" class="btn-sm" onclick="IKAN_CORE.saveDraftToPending()">Save as Draft</button>
             <button type="submit" class="btn-green btn-lg" style="flex:1">Submit Meeting Report</button>
           </div>
         </form>
 
-        <!-- Right Panel: Today's Submitted Meetings (Clean — no duplicate Add button) -->
+        <!-- Right Panel: Pending Drafts + Today's Submitted Meetings -->
         <div class="card stack" style="align-content:start">
+          ${(() => {
+            const pends = (st.pendingReports || []).filter(r => r.salespersonId === spId);
+            if (!pends.length) return '';
+            return `
+              <div>
+                <div class="between mb-12"><h3>Pending Drafts</h3><span class="badge badge-amber">${pends.length}</span></div>
+                <div class="stack" style="gap:8px;margin-bottom:14px">
+                  ${pends.map(r => `
+                    <div class="draft-card active" onclick="IKAN_CORE.resumePendingReport('${D.esc(r.id)}')">
+                      <div class="between"><strong>${D.esc(r.companyName || 'Unfinished Meeting')}</strong><span class="badge badge-amber">Draft</span></div>
+                      <small>${r.startTime ? `${r.startTime} – ${r.endTime || ''}` : D.fmtDate(r.date)}${r.durationMins ? ` · ${r.durationMins} min` : ''}</small>
+                    </div>
+                  `).join('')}
+                </div>
+              </div>
+            `;
+          })()}
           <div class="between">
             <div>
               <h2>Today’s submitted meetings</h2>
-              <small>After you submit, the form clears automatically for your next visit</small>
+              <small>After submitting, the form clears for your next visit</small>
             </div>
             <span class="badge badge-blue">${submittedToday}</span>
           </div>
@@ -1100,71 +1194,106 @@
   }
 
   // =========================================================
-  // CORE ACTIONS (Attendance, Automatic Live GPS Watch, Meeting Form, Leave)
+  // CORE ACTIONS (Attendance, Hardened Automatic GPS Watch, 4-Step Meeting Flow, Leave)
   // =========================================================
   let GPS_WATCH_ID = null;
   let LAST_GPS_LOG_AT = 0;
   let LAST_GPS_STATE = { status: 'idle', note: '' }; // 'idle' | 'active' | 'denied' | 'unavailable'
+  let GEOFENCE_CANDIDATE = { inside: null, count: 0 }; // Debounce 2 consecutive fixes to stop GPS bounce
 
   function stopAutoGpsWatch() {
     if (GPS_WATCH_ID != null && navigator.geolocation) {
       navigator.geolocation.clearWatch(GPS_WATCH_ID);
       GPS_WATCH_ID = null;
     }
+    GEOFENCE_CANDIDATE = { inside: null, count: 0 };
     LAST_GPS_STATE = { status: 'idle', note: 'Stopped (off duty)' };
   }
 
   function handleAutoGpsPoint(coords, forceLog) {
     const user = global.IKAN_APP && global.IKAN_APP.getUser();
     if (!user || user.role !== 'salesperson') { stopAutoGpsWatch(); return; }
-    const att = D.getTodayAttendance(user.id);
-    if (!att || att.endTime) { stopAutoGpsWatch(); return; }
-
     const st = D.getState();
+    const today = D.todayIso();
+    // Never track on approved leave or after End Work
+    const onLeave = st.leaveRequests.some(r => r.salespersonId === user.id && r.status === 'Approved' && r.startDate <= today && r.endDate >= today);
+    const att = D.getTodayAttendance(user.id);
+    if (onLeave || !att || att.endTime) { stopAutoGpsWatch(); return; }
+
+    // Accuracy validation (ignore noisy fixes > 150m accuracy unless initial fix)
+    const acc = Number(coords.accuracy || 0);
+    if (!forceLog && acc > 150) return;
+
     const lat = Number(coords.latitude).toFixed(6);
     const lng = Number(coords.longitude).toFixed(6);
+    const radius = Number(st.settings.geofenceRadiusM || 100);
     const dist = D.distanceMetres(Number(lat), Number(lng), Number(st.settings.officeLat), Number(st.settings.officeLng));
-    const inside = dist <= Number(st.settings.geofenceRadiusM || 100);
+    // Hysteresis buffer (+25m when exiting) to prevent duplicate office entry/exit events
     const prevInside = att.insideOffice;
+    const inside = prevInside === true ? dist <= (radius + 25) : dist <= radius;
     const nowMs = Date.now();
-    const transitioned = prevInside !== undefined && prevInside !== inside;
 
-    LAST_GPS_STATE = { status: 'active', note: inside ? `Inside IKAN Office (${dist}m)` : `Field location (${dist}m from office)` };
+    // Travel distance accumulation (only when outside office and moved > 25m with good accuracy)
+    if (!inside && att.lastLat && att.lastLng && acc <= 80) {
+      const stepM = D.distanceMetres(Number(att.lastLat), Number(att.lastLng), Number(lat), Number(lng));
+      if (stepM >= 25 && stepM < 15000) {
+        att.travelDistanceM = (att.travelDistanceM || 0) + stepM;
+      }
+    }
+
+    const locText = inside ? `Inside IKAN Office (${dist}m)` : `Field (${dist >= 1000 ? (dist / 1000).toFixed(1) + ' km' : dist + 'm'} from office)`;
+    LAST_GPS_STATE = { status: 'active', note: locText + (acc ? ` · ±${Math.round(acc)}m` : '') };
     att.lastGpsOk = true;
     att.lastLat = lat;
     att.lastLng = lng;
-    att.insideOffice = inside;
+    att.lastLocationLabel = locText;
+    att.lastGpsAt = D.nowTimeHm() + ' UAE';
 
-    // Auto-detect office exit / return across the geofence boundary
-    if (transitioned) {
-      const t = D.nowTimeHm();
-      if (!inside) {
-        att.workLocation = 'Field';
-        att.events.push({ time: t, label: `Office exit detected (${dist}m away)`, mode: 'AUTO', lat, lng });
-        st.gpsLogs.unshift({ id: D.uid('gps'), salespersonId: user.id, date: D.todayIso(), time: t, lat, lng, insideOffice: false, distanceM: dist, label: 'Office exit detected' });
-      } else {
-        att.workLocation = 'In office';
-        att.events.push({ time: t, label: 'Office return detected', mode: 'AUTO', lat, lng });
-        st.gpsLogs.unshift({ id: D.uid('gps'), salespersonId: user.id, date: D.todayIso(), time: t, lat, lng, insideOffice: true, distanceM: dist, label: 'Office return detected' });
+    // Debounced geofence transition (requires 2 consecutive readings to prevent false flips)
+    if (prevInside !== undefined && prevInside !== inside) {
+      if (GEOFENCE_CANDIDATE.inside === inside) GEOFENCE_CANDIDATE.count++;
+      else GEOFENCE_CANDIDATE = { inside, count: 1 };
+
+      if (GEOFENCE_CANDIDATE.count >= 2) {
+        att.insideOffice = inside;
+        GEOFENCE_CANDIDATE = { inside: null, count: 0 };
+        const t = D.nowTimeHm();
+        if (!inside) {
+          att.workLocation = 'Field';
+          att.lastDepartureAt = t;
+          att.events.push({ time: t, label: 'Office departure (Auto)', mode: 'AUTO', lat, lng, status: 'Field Work' });
+          st.gpsLogs.unshift({ id: D.uid('gps'), salespersonId: user.id, date: today, time: t, lat, lng, accuracyM: Math.round(acc), insideOffice: false, distanceM: dist, label: 'Office departure' });
+        } else {
+          const outDur = att.lastDepartureAt ? D.minsBetween(att.lastDepartureAt, t) : 0;
+          att.workLocation = 'In office';
+          att.events.push({ time: t, label: 'Returned to office (Auto)', mode: 'AUTO', lat, lng, durationMins: outDur, status: 'In Office' });
+          st.gpsLogs.unshift({ id: D.uid('gps'), salespersonId: user.id, date: today, time: t, lat, lng, accuracyM: Math.round(acc), insideOffice: true, distanceM: dist, label: 'Returned to office' });
+        }
+        LAST_GPS_LOG_AT = nowMs;
+        D.saveState();
+        if (global.IKAN_APP && global.IKAN_APP.render) global.IKAN_APP.render();
+        return;
       }
-      LAST_GPS_LOG_AT = nowMs;
-      D.saveState();
-      if (global.IKAN_APP && global.IKAN_APP.render) global.IKAN_APP.render();
-      return;
+    } else {
+      att.insideOffice = inside;
+      GEOFENCE_CANDIDATE = { inside: null, count: 0 };
     }
 
-    // Periodic automatic checkpoint every 60 seconds or on initial check-in
-    if (forceLog || nowMs - LAST_GPS_LOG_AT >= 60000) {
+    // Battery-efficient checkpoint every 90 seconds or on initial check-in
+    if (forceLog || nowMs - LAST_GPS_LOG_AT >= 90000) {
       const t = D.nowTimeHm();
       att.workLocation = inside ? (att.workLocation === 'Field' ? 'Office & field' : 'In office') : 'Field';
-      if (!forceLog && !inside) att.outsideMinutes = (att.outsideMinutes || 0) + 1;
+      if (!forceLog && !inside && !(st.activeMeetings && st.activeMeetings[user.id])) {
+        att.outsideMinutes = (att.outsideMinutes || 0) + 1.5;
+        att.travelMinutes = (att.travelMinutes || 0) + 1.5;
+      }
       if (forceLog) {
-        att.events.push({ time: t, label: inside ? 'Inside IKAN Office geofence' : `Started from field (${dist}m from office)`, mode: 'AUTO', lat, lng });
+        att.events.push({ time: t, label: inside ? 'In office (Geofence verified)' : `Field start (${dist}m from office)`, mode: 'AUTO', lat, lng, status: inside ? 'In Office' : 'Field Work' });
       }
       st.gpsLogs.unshift({
-        id: D.uid('gps'), salespersonId: user.id, date: D.todayIso(), time: t,
-        lat, lng, insideOffice: inside, distanceM: dist,
-        label: forceLog ? 'Auto GPS active' : (inside ? 'In office (auto)' : 'Field movement (auto)')
+        id: D.uid('gps'), salespersonId: user.id, date: today, time: t,
+        lat, lng, accuracyM: Math.round(acc), insideOffice: inside, distanceM: dist,
+        label: forceLog ? 'Work started GPS' : (inside ? 'In office (auto)' : 'Field route (auto)')
       });
       if (st.gpsLogs.length > 300) st.gpsLogs.length = 300;
       LAST_GPS_LOG_AT = nowMs;
@@ -1400,6 +1529,141 @@
     global.IKAN_APP.render();
   }
 
+  // Step 3 & 4 — Start Meeting -> In Meeting -> Finish & Submit Meeting (with Draft Persistence)
+  function openStartMeetingModal() {
+    const st = D.getState();
+    const companyNames = [...new Set(st.visits.map(v => v.companyName).filter(Boolean))].sort();
+    openModal('Start Customer Meeting', `
+      <form onsubmit="IKAN_CORE.confirmStartMeeting(event)" class="stack">
+        <p class="muted">Select an existing customer or enter a new customer name. Start time &amp; GPS are captured automatically.</p>
+        <div class="field">
+          <label>Customer / Company Name *</label>
+          <input type="text" name="customerName" list="start-mtg-companies" required placeholder="Type existing or new customer name..." autofocus>
+          <datalist id="start-mtg-companies">${companyNames.map(c => `<option value="${D.esc(c)}"></option>`).join('')}</datalist>
+        </div>
+        <div class="row" style="justify-content:flex-end">
+          <button type="button" onclick="document.getElementById('ikan-modal').close()">Cancel</button>
+          <button type="submit" class="btn-green">Start Meeting Now</button>
+        </div>
+      </form>
+    `);
+  }
+
+  function confirmStartMeeting(e) {
+    e.preventDefault();
+    const user = global.IKAN_APP.getUser();
+    if (!user || user.role !== 'salesperson') return;
+    const customerName = String(new FormData(e.target).get('customerName') || '').trim();
+    if (!customerName) return;
+    document.getElementById('ikan-modal').close();
+
+    const st = D.getState();
+    const att = D.getTodayAttendance(user.id);
+    const t = D.nowTimeHm();
+    const mtg = {
+      id: D.uid('mtg'),
+      startedAtMs: Date.now(),
+      startTime: t,
+      customerName,
+      lat: (att && att.lastLat) || '',
+      lng: (att && att.lastLng) || ''
+    };
+    st.activeMeetings[user.id] = mtg;
+    if (att) {
+      att.events.push({ time: t, label: `Customer meeting started (${customerName})`, mode: 'MANUAL', lat: mtg.lat, lng: mtg.lng, status: 'In Meeting' });
+    }
+    D.saveState(`${user.name} started meeting with ${customerName}`, user.name);
+    toast(`Meeting started with ${customerName} (${t})`);
+    global.IKAN_APP.render();
+
+    // Capture fresh GPS silently if not yet set
+    tryGeolocate(coords => {
+      if (!coords || !st.activeMeetings[user.id]) return;
+      st.activeMeetings[user.id].lat = coords.lat;
+      st.activeMeetings[user.id].lng = coords.lng;
+      D.saveState();
+    });
+  }
+
+  function finishMeeting() {
+    const user = global.IKAN_APP.getUser();
+    if (!user || user.role !== 'salesperson') return;
+    const st = D.getState();
+    const activeMtg = st.activeMeetings && st.activeMeetings[user.id];
+    if (!activeMtg) return;
+
+    const endT = D.nowTimeHm();
+    const durMins = Math.max(1, Math.round((Date.now() - (activeMtg.startedAtMs || Date.now())) / 60000));
+    delete st.activeMeetings[user.id];
+
+    const att = D.getTodayAttendance(user.id);
+    if (att) {
+      att.meetingMinutes = (att.meetingMinutes || 0) + durMins;
+      att.outsideMinutes = (att.outsideMinutes || 0) + durMins;
+      att.events.push({ time: endT, label: `Customer meeting completed (${activeMtg.customerName})`, mode: 'MANUAL', durationMins: durMins, lat: activeMtg.lat, lng: activeMtg.lng, status: 'Field Work' });
+    }
+
+    // Create persisted Pending Report draft pre-filled with customer & timing
+    const histMatch = st.visits
+      .filter(v => v.companyName && v.companyName.toLowerCase() === activeMtg.customerName.toLowerCase())
+      .sort((a, b) => b.date.localeCompare(a.date))[0];
+
+    const pending = {
+      id: D.uid('pend'),
+      salespersonId: user.id,
+      date: D.todayIso(),
+      companyName: activeMtg.customerName,
+      companyType: (histMatch && histMatch.companyType) || '',
+      otherCompanyType: '',
+      personName: (histMatch && histMatch.personName) || '',
+      designation: (histMatch && histMatch.designation) || '',
+      countryCode: '+971',
+      contactNumber: (histMatch && histMatch.contactNumber) || '',
+      emailId: (histMatch && histMatch.emailId) || '',
+      meetingType: 'Follow-up Required',
+      description: '',
+      remarks: '',
+      startTime: activeMtg.startTime,
+      endTime: endT,
+      durationMins: durMins,
+      latitude: activeMtg.lat || (att && att.lastLat) || '',
+      longitude: activeMtg.lng || (att && att.lastLng) || '',
+      createdAt: new Date().toISOString()
+    };
+    st.pendingReports.unshift(pending);
+    MEETING_DRAFTS = [{ ...pending, draftId: pending.id, pendingId: pending.id }];
+    ACTIVE_DRAFT_IDX = 0;
+
+    D.saveState(`${user.name} finished meeting with ${activeMtg.customerName} (${durMins} min)`, user.name);
+    toast(`Meeting completed (${durMins} min) — complete & submit report.`);
+    global.IKAN_APP.nav('meeting');
+  }
+
+  function resumePendingReport(pendingId) {
+    const st = D.getState();
+    const rec = (st.pendingReports || []).find(r => r.id === pendingId);
+    if (!rec) return;
+    MEETING_DRAFTS = [{ ...rec, draftId: rec.id, pendingId: rec.id }];
+    ACTIVE_DRAFT_IDX = 0;
+    global.IKAN_APP.nav('meeting');
+  }
+
+  function saveDraftToPending() {
+    const user = global.IKAN_APP.getUser();
+    if (!user || user.role !== 'salesperson') return;
+    const d = MEETING_DRAFTS[ACTIVE_DRAFT_IDX];
+    if (!d) return;
+    const st = D.getState();
+    const existingIdx = (st.pendingReports || []).findIndex(r => r.id === d.pendingId);
+    const rec = { ...d, id: d.pendingId || D.uid('pend'), salespersonId: user.id, createdAt: new Date().toISOString() };
+    d.pendingId = rec.id;
+    if (existingIdx >= 0) st.pendingReports[existingIdx] = rec;
+    else st.pendingReports.unshift(rec);
+    D.saveState(`${user.name} saved meeting draft`, user.name);
+    toast('Saved to Pending Reports — you can finish and submit anytime.');
+    global.IKAN_APP.render();
+  }
+
   function saveDraftAsVisit(d, user) {
     const st = D.getState();
     const att = D.getTodayAttendance(user.id);
@@ -1456,6 +1720,12 @@
     if (!d.companyName || !d.personName || !d.description) return toast('Please fill required meeting fields.', true);
     if (isDuplicateVisit(d, user)) return toast('This exact meeting report was already submitted today (duplicate prevented).', true);
     const saved = saveDraftAsVisit(d, user);
+    // Remove matching Pending Report draft once submitted
+    if (d.pendingId) {
+      const pList = D.getState().pendingReports || [];
+      const pIdx = pList.findIndex(r => r.id === d.pendingId);
+      if (pIdx >= 0) pList.splice(pIdx, 1);
+    }
     MEETING_DRAFTS.splice(ACTIVE_DRAFT_IDX, 1);
     if (!MEETING_DRAFTS.length) MEETING_DRAFTS = [createBlankDraft(user.id)];
     ACTIVE_DRAFT_IDX = 0;
@@ -1565,6 +1835,12 @@
     computeAttendanceDurations,
     startWork,
     endWork,
+    openStartMeetingModal,
+    confirmStartMeeting,
+    finishMeeting,
+    resumePendingReport,
+    saveDraftToPending,
+    getLiveGpsState: () => LAST_GPS_STATE,
     ensureAutoGpsIfOnDuty,
     stopAutoGpsWatch,
     toggleBreak,

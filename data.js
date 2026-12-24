@@ -51,7 +51,17 @@
     cutoverDate: '2027-01-01',
     appsScriptUrl: 'https://script.google.com/macros/s/AKfycbwE1AAreRnaV2mNgY96K6FYloCDDNwsLWLkUZt3y4XuQUNbEXIEujwTSrfPPdtFoyWl/exec',
     autoSyncEnabled: true,
-    tvRotationSeconds: 15
+    tvRotationSeconds: 15,
+    gpsRetentionDays: 90,
+    notificationsConfig: {
+      forgottenCheckIn: true,
+      forgottenCheckOut: true,
+      gpsDisabled: true,
+      pendingReports: true,
+      tasks: true,
+      leave: true,
+      syncFailure: true
+    }
   };
 
   const COMPANY_TYPES = [
@@ -242,8 +252,10 @@
       settings: { ...DEFAULT_SETTINGS },
       passwords: { ...DEFAULT_PASSWORDS },
       visits,
-      attendance: [], // { id, salespersonId, date, startTime, endTime, lateMinutes, workLocation, breaks:[{start,end}], events:[{time,label,mode,lat,lng}], officeMinutes, outsideMinutes, correctedByAdmin, correctionReason }
-      gpsLogs: [],    // { id, salespersonId, date, time, lat, lng, insideOffice, distanceM, label }
+      attendance: [], // { id, salespersonId, date, startTime, endTime, lateMinutes, workLocation, breaks:[{start,end}], events:[{time,label,mode,lat,lng,durationMins,status}], officeMinutes, travelMinutes, meetingMinutes, outsideMinutes, travelDistanceM, lastLat, lastLng, lastLocationLabel, lastGpsAt, correctedByAdmin, correctionReason }
+      gpsLogs: [],    // { id, salespersonId, date, time, lat, lng, accuracyM, insideOffice, distanceM, label }
+      activeMeetings: {}, // { [salespersonId]: { id, startedAtMs, startTime, customerName, lat, lng } }
+      pendingReports: [], // Saved draft meeting reports waiting for submission
       leaveRequests: [], // { id, salespersonId, type, startDate, endDate, days, reason, handover, status, decidedByName, decisionRemarks, createdAt }
       leaveBalances,
       tasks: [],      // { id, salespersonId, title, description, priority, dueDate, status, completionRemarks, source, createdAt }
@@ -253,8 +265,19 @@
         '2027': createEmptySalesYear()
       },
       notifications: [], // { id, targetRole, targetUserId, text, createdAt, read }
-      auditLog: []    // Private Admin-only log; never shown to salespeople/management/TV
+      auditLog: [],   // Private Admin-only log; never shown to salespeople/management/TV
+      lastSyncAt: '',
+      lastSyncError: '',
+      syncPending: false
     };
+  }
+
+  function pruneOldGpsLogs(stateObj) {
+    const days = Math.max(7, Number((stateObj.settings && stateObj.settings.gpsRetentionDays) || 90));
+    const cutoff = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
+    if (Array.isArray(stateObj.gpsLogs)) {
+      stateObj.gpsLogs = stateObj.gpsLogs.filter(g => !g.date || g.date >= cutoff);
+    }
   }
 
   function loadState() {
@@ -266,11 +289,18 @@
       const merged = {
         ...base,
         ...parsed,
-        settings: { ...base.settings, ...(parsed.settings || {}) },
+        settings: {
+          ...base.settings,
+          ...(parsed.settings || {}),
+          notificationsConfig: { ...base.settings.notificationsConfig, ...((parsed.settings && parsed.settings.notificationsConfig) || {}) }
+        },
         passwords: { ...base.passwords, ...(parsed.passwords || {}) },
         leaveBalances: { ...base.leaveBalances, ...(parsed.leaveBalances || {}) },
-        salesData: { ...base.salesData, ...(parsed.salesData || {}) }
+        salesData: { ...base.salesData, ...(parsed.salesData || {}) },
+        activeMeetings: parsed.activeMeetings || {},
+        pendingReports: Array.isArray(parsed.pendingReports) ? parsed.pendingReports : []
       };
+      pruneOldGpsLogs(merged);
       // Guarantee all 175 historical visits are present and Essam never leaks in
       const existingIds = new Set((merged.visits || []).map(v => v.recordId));
       const cleanVisits = (merged.visits || []).filter(v => SALES_TEAM.some(s => s.id === v.salespersonId));
@@ -287,6 +317,7 @@
   let STATE = loadState();
 
   function saveState(auditAction, actorRole) {
+    pruneOldGpsLogs(STATE);
     if (auditAction) {
       STATE.auditLog.unshift({
         id: uid('aud'),
@@ -302,7 +333,12 @@
       console.warn('Local storage quota warning:', e);
     }
     if (STATE.settings.appsScriptUrl && STATE.settings.autoSyncEnabled) {
-      void pushSyncPayload(actorRole === 'admin');
+      if (navigator.onLine === false) {
+        STATE.syncPending = true;
+        STATE.lastSyncError = 'Offline — saved locally, will sync automatically when online.';
+      } else {
+        void pushSyncPayload(actorRole === 'admin');
+      }
     }
   }
 
@@ -376,6 +412,8 @@
             visits: STATE.visits,
             attendance: STATE.attendance,
             gpsLogs: STATE.gpsLogs,
+            activeMeetings: STATE.activeMeetings,
+            pendingReports: STATE.pendingReports,
             leaveRequests: STATE.leaveRequests,
             leaveBalances: STATE.leaveBalances,
             tasks: STATE.tasks,
@@ -389,15 +427,22 @@
       const json = await res.json();
       if (json && json.ok && json.data) {
         const next = json.data;
+        STATE.lastSyncAt = nowUae().toISOString().slice(11, 16) + ' UAE';
+        STATE.lastSyncError = '';
+        STATE.syncPending = false;
         Object.assign(STATE, next, {
-          settings: { ...DEFAULT_SETTINGS, ...(STATE.settings || {}), ...(next.settings || {}) },
+          settings: { ...DEFAULT_SETTINGS, ...(STATE.settings || {}), ...(next.settings || {}), notificationsConfig: { ...DEFAULT_SETTINGS.notificationsConfig, ...((next.settings && next.settings.notificationsConfig) || {}) } },
           passwords: { ...DEFAULT_PASSWORDS, ...(STATE.passwords || {}), ...(next.passwords || {}) },
-          leaveBalances: { ...(STATE.leaveBalances || {}), ...(next.leaveBalances || {}) }
+          leaveBalances: { ...(STATE.leaveBalances || {}), ...(next.leaveBalances || {}) },
+          activeMeetings: next.activeMeetings || STATE.activeMeetings || {},
+          pendingReports: Array.isArray(next.pendingReports) ? next.pendingReports : (STATE.pendingReports || [])
         });
         try { localStorage.setItem(STORAGE_KEY, JSON.stringify(STATE)); } catch {}
       }
       return { ok: Boolean(json && json.ok), message: json.message || 'Synced to Google Sheets.' };
     } catch (err) {
+      STATE.syncPending = true;
+      STATE.lastSyncError = 'Sync failed: ' + err.message;
       return { ok: false, message: 'Sync failed: ' + err.message };
     }
   }
@@ -408,6 +453,8 @@
       (s.visits || []).length,
       (s.attendance || []).length,
       (s.gpsLogs || []).length,
+      (s.pendingReports || []).length,
+      Object.keys(s.activeMeetings || {}).length,
       (s.leaveRequests || []).length,
       (s.tasks || []).length,
       (s.reviews || []).length,
@@ -429,10 +476,14 @@
         const newSig = computeStateSig(next);
         const changed = newSig !== LAST_CLOUD_SIG;
         LAST_CLOUD_SIG = newSig;
+        STATE.lastSyncAt = nowUae().toISOString().slice(11, 16) + ' UAE';
+        STATE.lastSyncError = '';
         Object.assign(STATE, next, {
-          settings: { ...DEFAULT_SETTINGS, ...(STATE.settings || {}), ...(next.settings || {}) },
+          settings: { ...DEFAULT_SETTINGS, ...(STATE.settings || {}), ...(next.settings || {}), notificationsConfig: { ...DEFAULT_SETTINGS.notificationsConfig, ...((next.settings && next.settings.notificationsConfig) || {}) } },
           passwords: { ...DEFAULT_PASSWORDS, ...(STATE.passwords || {}), ...(next.passwords || {}) },
-          leaveBalances: { ...(STATE.leaveBalances || {}), ...(next.leaveBalances || {}) }
+          leaveBalances: { ...(STATE.leaveBalances || {}), ...(next.leaveBalances || {}) },
+          activeMeetings: next.activeMeetings || {},
+          pendingReports: Array.isArray(next.pendingReports) ? next.pendingReports : []
         });
         try { localStorage.setItem(STORAGE_KEY, JSON.stringify(STATE)); } catch {}
         const activeTag = document.activeElement && document.activeElement.tagName;
@@ -445,9 +496,18 @@
       return { ok: false, message: json.message || 'Unexpected cloud response.' };
     } catch (err) {
       if (!silent) console.warn('Cloud pull failed:', err);
+      STATE.lastSyncError = 'Connection issue — using offline cache.';
       return { ok: false, message: 'Cloud load failed: ' + err.message };
     }
   }
+
+  // Automatic reconnect sync when internet returns
+  global.addEventListener && global.addEventListener('online', function () {
+    if (STATE.settings.appsScriptUrl && STATE.settings.autoSyncEnabled) {
+      if (STATE.syncPending) void pushSyncPayload(false);
+      else void pullSyncPayload(true);
+    }
+  });
 
   // Auto-pull live cloud data on startup and every 45s (only re-renders when data actually changes)
   if (STATE.settings.appsScriptUrl && STATE.settings.autoSyncEnabled) {
@@ -561,17 +621,108 @@
     return STATE.attendance.find(a => a.salespersonId === salespersonId && a.date === today) || null;
   }
 
-  function getEmployeeStatus(salespersonId) {
+  // 9 Automatic Employee Statuses:
+  // Not Started | In Office | Field Work | In Meeting | On Break | On Leave | Work Completed | GPS Unavailable | Offline
+  function getEmployeeStatus(salespersonId, liveGpsState) {
     const today = todayIso();
     const onLeave = STATE.leaveRequests.find(r => r.salespersonId === salespersonId && r.status === 'Approved' && r.startDate <= today && r.endDate >= today);
-    if (onLeave) return { code: 'leave', label: onLeave.type === 'Annual Leave' ? 'Annual leave' : 'On leave', dot: 'dot-amber', badge: 'badge-amber' };
+    if (onLeave) return { code: 'leave', label: 'On Leave', detail: onLeave.type, dot: 'dot-amber', badge: 'badge-amber' };
+
     const att = getTodayAttendance(salespersonId);
-    if (!att) return { code: 'offline', label: 'Not checked in', dot: 'dot-slate', badge: 'badge-slate' };
-    if (att.endTime) return { code: 'done', label: 'Shift ended · ' + att.endTime, dot: 'dot-slate', badge: 'badge-slate' };
+    if (!att) return { code: 'not_started', label: 'Not Started', detail: 'No check-in today', dot: 'dot-slate', badge: 'badge-slate' };
+    if (att.endTime) return { code: 'done', label: 'Work Completed', detail: `${att.startTime} – ${att.endTime}`, dot: 'dot-slate', badge: 'badge-slate' };
+
+    if (navigator.onLine === false) return { code: 'offline', label: 'Offline', detail: 'Last sync: ' + (STATE.lastSyncAt || 'Local'), dot: 'dot-slate', badge: 'badge-slate' };
+
     const openBreak = (att.breaks || []).find(b => !b.end);
-    if (openBreak) return { code: 'break', label: 'On break · ' + openBreak.start, dot: 'dot-amber', badge: 'badge-amber' };
-    const loc = att.workLocation === 'Field' ? 'Field work' : (att.workLocation === 'Office & field' ? 'Office & field' : 'In office');
-    return { code: 'onduty', label: loc + ' · ' + att.startTime, dot: 'dot-green', badge: 'badge-green' };
+    if (openBreak) return { code: 'break', label: 'On Break', detail: 'Since ' + openBreak.start, dot: 'dot-amber', badge: 'badge-amber' };
+
+    const activeMtg = STATE.activeMeetings && STATE.activeMeetings[salespersonId];
+    if (activeMtg) return { code: 'meeting', label: 'In Meeting', detail: activeMtg.customerName || ('Since ' + activeMtg.startTime), dot: 'dot-blue', badge: 'badge-blue' };
+
+    if (liveGpsState && (liveGpsState.status === 'denied' || liveGpsState.status === 'unavailable')) {
+      return { code: 'gps_unavailable', label: 'GPS Unavailable', detail: att.lastLocationLabel || 'Permission/signal needed', dot: 'dot-amber', badge: 'badge-red' };
+    }
+
+    const isField = att.workLocation === 'Field' || att.insideOffice === false;
+    if (isField) return { code: 'field', label: 'Field Work', detail: att.lastLocationLabel || ('Since ' + att.startTime), dot: 'dot-green', badge: 'badge-green' };
+    return { code: 'office', label: 'In Office', detail: 'Checked in ' + att.startTime, dot: 'dot-green', badge: 'badge-green' };
+  }
+
+  // Non-overlapping daily duration calculation (Office + Travel + Meeting + Break <= Elapsed)
+  function computeWorkdaySummary(att) {
+    if (!att || !att.startTime) {
+      return { elapsed: 0, office: 0, outside: 0, travel: 0, meeting: 0, breakMins: 0, net: 0, travelKm: 0 };
+    }
+    const endRef = att.endTime || nowTimeHm();
+    const elapsed = Math.max(0, minsBetween(att.startTime, endRef));
+    const breakMins = Math.min(elapsed, (att.breaks || []).reduce((acc, b) => acc + minsBetween(b.start, b.end || endRef), 0));
+    const meetingMins = Math.min(Math.max(0, elapsed - breakMins), Number(att.meetingMinutes || 0));
+    const rawOutside = Math.min(elapsed, Number(att.outsideMinutes || 0) + meetingMins);
+    const outside = Math.min(elapsed, Math.max(meetingMins, rawOutside));
+    const travel = Math.max(0, Math.min(outside - meetingMins, Number(att.travelMinutes || (outside - meetingMins))));
+    const office = Math.max(0, elapsed - outside - Math.max(0, breakMins - Math.max(0, outside - meetingMins - travel)));
+    const travelKm = Number(((Number(att.travelDistanceM || 0)) / 1000).toFixed(2));
+    // Per IKAN policy: flexible lunch break is included in working hours (zero lunch deduction)
+    const net = elapsed;
+    return { elapsed, office, outside, travel, meeting: meetingMins, breakMins, net, travelKm };
+  }
+
+  // Smart Notifications Engine
+  function getSmartAlerts(user, liveGpsState) {
+    if (!user) return [];
+    const cfg = (STATE.settings && STATE.settings.notificationsConfig) || DEFAULT_SETTINGS.notificationsConfig;
+    const alerts = [];
+    const today = todayIso();
+    const hm = nowTimeHm();
+    const dayOfWeek = nowUae().getUTCDay();
+    const isWorkday = !(STATE.settings.weeklyOffDays || [0, 6]).includes(dayOfWeek);
+    const isStaff = user.role === 'salesperson';
+    const scopeIds = isStaff ? [user.id] : SALES_TEAM.map(s => s.id);
+
+    if (cfg.syncFailure && STATE.lastSyncError) {
+      alerts.push({ level: 'red', title: 'Sync Notice', text: STATE.lastSyncError });
+    }
+
+    scopeIds.forEach(spId => {
+      const sp = SALES_TEAM.find(s => s.id === spId);
+      const name = sp ? sp.name : spId;
+      const onLeave = STATE.leaveRequests.some(r => r.salespersonId === spId && r.status === 'Approved' && r.startDate <= today && r.endDate >= today);
+      const att = getTodayAttendance(spId);
+
+      if (cfg.forgottenCheckIn && isWorkday && !onLeave && !att && hm > '07:15' && hm < '16:30') {
+        alerts.push({ level: 'amber', title: isStaff ? 'Check-In Reminder' : `${name} Not Checked In`, text: isStaff ? 'Shift started at 07:00 — remember to tap Start Work.' : `${name} has not started work today (after 07:15).` });
+      }
+      if (cfg.forgottenCheckOut && att && !att.endTime && hm > '16:45') {
+        alerts.push({ level: 'amber', title: isStaff ? 'Check-Out Reminder' : `${name} Still Checked In`, text: isStaff ? 'Shift ended at 16:30 — remember to tap End Work.' : `${name} has not ended work yet (past 16:45).` });
+      }
+      if (cfg.gpsDisabled && isStaff && att && !att.endTime && liveGpsState && (liveGpsState.status === 'denied' || liveGpsState.status === 'unavailable')) {
+        alerts.push({ level: 'red', title: 'GPS Disabled / Unavailable', text: liveGpsState.note || 'Enable location permissions for live geofence tracking.' });
+      }
+      const pendReps = (STATE.pendingReports || []).filter(r => r.salespersonId === spId);
+      if (cfg.pendingReports && pendReps.length) {
+        alerts.push({ level: 'blue', title: isStaff ? `${pendReps.length} Pending Meeting Report(s)` : `${name}: ${pendReps.length} Pending Report(s)`, text: 'Unfinished meeting draft waiting to be submitted.' });
+      }
+    });
+
+    if (cfg.tasks) {
+      const in2Days = new Date(Date.parse(today + 'T00:00:00Z') + 2 * 86400000).toISOString().slice(0, 10);
+      const myTasks = STATE.tasks.filter(t => scopeIds.includes(t.salespersonId) && t.status !== 'Completed');
+      const overdue = myTasks.filter(t => t.dueDate && t.dueDate < today);
+      const upcoming = myTasks.filter(t => t.dueDate && t.dueDate >= today && t.dueDate <= in2Days);
+      if (overdue.length) alerts.push({ level: 'red', title: `${overdue.length} Overdue Task(s)`, text: overdue.slice(0, 2).map(t => t.title).join(' · ') });
+      if (upcoming.length) alerts.push({ level: 'blue', title: `${upcoming.length} Upcoming Task(s)`, text: upcoming.slice(0, 2).map(t => `${t.title} (${fmtDate(t.dueDate)})`).join(' · ') });
+    }
+
+    if (cfg.leave) {
+      const recentNtf = STATE.notifications.filter(n =>
+        (isStaff && n.targetRole === 'salesperson' && n.targetUserId === user.id) ||
+        (!isStaff && n.targetRole === 'management')
+      ).slice(0, 4);
+      recentNtf.forEach(n => alerts.push({ level: 'green', title: 'Update', text: `${n.text} (${n.createdAt})` }));
+    }
+
+    return alerts;
   }
 
   function addNotification(targetRole, targetUserId, text) {
@@ -637,6 +788,8 @@
     getSalesMetrics,
     getTodayAttendance,
     getEmployeeStatus,
+    computeWorkdaySummary,
+    getSmartAlerts,
     addNotification,
     createEmptySalesYear
   };

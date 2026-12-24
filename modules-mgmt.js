@@ -514,19 +514,27 @@
   }
 
   // =========================================================
-  // 10 · MAIN MANAGEMENT DASHBOARD (Page 16)
+  // 10 · MAIN MANAGEMENT DASHBOARD (Section 5 — Complete Real-Time Visibility)
   // =========================================================
   function renderManagementOverview(ctx) {
     const st = D.getState();
     const today = D.todayIso();
     const yearVisits = st.visits.filter(v => ctx.year === 'All years' || (v.date || '').startsWith(ctx.year));
     const todayVisits = st.visits.filter(v => v.date === today);
-    const statuses = D.SALES_TEAM.map(s => ({ ...s, status: D.getEmployeeStatus(s.id) }));
-    const onDutyCount = statuses.filter(s => s.status.code === 'onduty' || s.status.code === 'break').length;
+    const statuses = D.SALES_TEAM.map(s => ({ ...s, status: D.getEmployeeStatus(s.id), att: D.getTodayAttendance(s.id) }));
+
+    const onDutyCount = statuses.filter(s => ['office', 'field', 'meeting', 'break', 'gps_unavailable'].includes(s.status.code)).length;
+    const inOfficeCount = statuses.filter(s => s.status.code === 'office').length;
+    const inFieldCount = statuses.filter(s => s.status.code === 'field').length;
+    const inMeetingCount = statuses.filter(s => s.status.code === 'meeting').length;
+    const onBreakCount = statuses.filter(s => s.status.code === 'break').length;
     const onLeaveCount = statuses.filter(s => s.status.code === 'leave').length;
+    const offlineCount = statuses.filter(s => ['not_started', 'offline', 'done'].includes(s.status.code)).length;
+    const pendingReportsCount = (st.pendingReports || []).length;
+    const pendingTasksCount = st.tasks.filter(t => t.status !== 'Completed').length;
 
     const mapPins = [
-      ...st.gpsLogs.slice(0, 6).map(g => {
+      ...st.gpsLogs.slice(0, 8).map(g => {
         const sp = D.SALES_TEAM.find(s => s.id === g.salespersonId);
         return { lat: g.lat, lng: g.lng, label: `${sp ? sp.name : ''}: ${g.label}`, color: g.insideOffice ? '#16a34a' : '#ca1933' };
       }),
@@ -544,31 +552,17 @@
       .sort((a, b) => b[1] - a[1]).slice(0, 5);
 
     return `
-      <!-- Top 4 KPI Cards (Page 16) -->
-      <div class="grid-4 mb-16">
-        <div class="kpi-card">
-          <span class="kpi-label">Total Team</span>
-          <span class="kpi-val">${String(D.SALES_TEAM.length).padStart(2, '0')}</span>
-          <span class="kpi-sub">Adil · Ajay · Jenny</span>
-        </div>
-        <div class="kpi-card">
-          <span class="kpi-label">On Duty Today</span>
-          <span class="kpi-val" style="color:var(--green-700)">${String(onDutyCount).padStart(2, '0')}</span>
-          <span class="kpi-sub">Active shift check-ins</span>
-        </div>
-        <div class="kpi-card">
-          <span class="kpi-label">Visits (${D.esc(ctx.year)})</span>
-          <span class="kpi-val">${yearVisits.length}</span>
-          <span class="kpi-sub">${todayVisits.length} submitted today</span>
-        </div>
-        <div class="kpi-card">
-          <span class="kpi-label">On Leave</span>
-          <span class="kpi-val">${String(onLeaveCount).padStart(2, '0')}</span>
-          <span class="kpi-sub">${st.leaveRequests.filter(r => r.status === 'Pending').length} pending approval</span>
-        </div>
+      <!-- Complete Real-Time Status Breakdown Strip (Section 5) -->
+      <div class="grid-6 mb-12">
+        <div class="kpi-card"><span class="kpi-label">Total Team</span><span class="kpi-val">${String(D.SALES_TEAM.length).padStart(2, '0')}</span><span class="kpi-sub">Adil · Ajay · Jenny</span></div>
+        <div class="kpi-card"><span class="kpi-label">On Duty</span><span class="kpi-val" style="color:var(--green-700)">${String(onDutyCount).padStart(2, '0')}</span><span class="kpi-sub">Office: ${inOfficeCount} · Field: ${inFieldCount}</span></div>
+        <div class="kpi-card"><span class="kpi-label">In Meeting</span><span class="kpi-val" style="color:var(--blue-500)">${String(inMeetingCount).padStart(2, '0')}</span><span class="kpi-sub">Break: ${onBreakCount} · Leave: ${onLeaveCount}</span></div>
+        <div class="kpi-card"><span class="kpi-label">Offline / Idle</span><span class="kpi-val">${String(offlineCount).padStart(2, '0')}</span><span class="kpi-sub">${st.lastSyncAt ? 'Sync ' + D.esc(st.lastSyncAt) : 'Live status'}</span></div>
+        <div class="kpi-card"><span class="kpi-label">Today’s Visits</span><span class="kpi-val">${String(todayVisits.length).padStart(2, '0')}</span><span class="kpi-sub">${yearVisits.length} total (${D.esc(ctx.year)})</span></div>
+        <div class="kpi-card"><span class="kpi-label">Pending Work</span><span class="kpi-val" style="color:${pendingReportsCount + pendingTasksCount > 0 ? 'var(--amber-700)' : 'inherit'}">${String(pendingReportsCount + pendingTasksCount).padStart(2, '0')}</span><span class="kpi-sub">${pendingReportsCount} drafts · ${pendingTasksCount} tasks</span></div>
       </div>
 
-      <!-- Clickable Employee Cards (Page 16) -->
+      <!-- Clickable Employee Cards (click to open Unified Activity Timeline & Profile) -->
       <div class="grid-3 mb-16">
         ${statuses.map(s => {
           const vCount = yearVisits.filter(v => v.salespersonId === s.id).length;
@@ -580,14 +574,14 @@
                   ${C.avatarHtml(s.id)}
                   <div>
                     <h3 style="font-size:16px">${D.esc(s.name.toUpperCase())}</h3>
-                    <small>${D.esc(s.status.label)}</small>
+                    <small>${D.esc(s.status.label)}${s.status.detail ? ' · ' + D.esc(s.status.detail) : ''}</small>
                   </div>
                 </div>
                 <span class="dot ${s.status.dot}"></span>
               </div>
               <div class="between" style="font-size:12.5px;margin-bottom:6px">
                 <strong>${vCount} visits (${D.esc(ctx.year)})</strong>
-                <span style="color:var(--blue-500);font-weight:600">Open profile →</span>
+                <span style="color:var(--blue-500);font-weight:600">Activity timeline →</span>
               </div>
               <div class="progress"><div class="progress-fill" style="width:${pct}%"></div></div>
             </button>
@@ -671,7 +665,7 @@
   }
 
   // =========================================================
-  // EMPLOYEE PROFILES (Management drill-down from Page 16)
+  // EMPLOYEE PROFILES + UNIFIED ACTIVITY TIMELINE (Section 6)
   // =========================================================
   function renderEmployeeProfiles(ctx) {
     const st = D.getState();
@@ -683,6 +677,10 @@
     const leaveSum = D.getLeaveSummary(sp.id, '2027');
     const salesM = D.getSalesMetrics(sp.id, '2027', 'Full year');
     const tasks = st.tasks.filter(t => t.salespersonId === sp.id);
+    const timelineDate = ctx.timelineDate || D.todayIso();
+    const attForDate = st.attendance.find(a => a.salespersonId === sp.id && a.date === timelineDate);
+    const daySum = D.computeWorkdaySummary(attForDate);
+    const events = (attForDate && attForDate.events) ? attForDate.events : [];
 
     return `
       <div class="row mb-16">
@@ -698,7 +696,7 @@
           ${C.avatarHtml(sp.id, 'avatar-lg')}
           <div>
             <h2>${D.esc(sp.name)} · Sales Department</h2>
-            <small>${D.esc(sp.email)} · Joined ${D.fmtDate(sp.joiningDate)}</small>
+            <small>${D.esc(sp.email)} · Joined ${D.fmtDate(sp.joiningDate)}${attForDate && attForDate.lastLocationLabel ? ' · Last known: ' + D.esc(attForDate.lastLocationLabel) : ''}</small>
           </div>
         </div>
         <span class="badge ${status.badge}">${D.esc(status.label)}</span>
@@ -709,6 +707,40 @@
         <div class="kpi-card"><span class="kpi-label">Leave Available</span><span class="kpi-val">${leaveSum.available}d</span><span class="kpi-sub">of ${leaveSum.entitlement}d entitlement</span></div>
         <div class="kpi-card"><span class="kpi-label">Open Tasks</span><span class="kpi-val">${tasks.filter(t => t.status !== 'Completed').length}</span><span class="kpi-sub">${tasks.filter(t => t.status === 'Completed').length} completed</span></div>
         <div class="kpi-card"><span class="kpi-label">2027 Achievement</span><span class="kpi-val" style="font-size:22px">${salesM.achievement !== null ? salesM.achievement.toFixed(1) + '%' : 'N/E'}</span><span class="kpi-sub">${D.fmtAed(salesM.totalActual)}</span></div>
+      </div>
+
+      <!-- Unified Individual Employee Activity Timeline (Section 6) -->
+      <div class="card mb-16">
+        <div class="between mb-12">
+          <div>
+            <h2>Unified Activity Timeline · ${D.esc(sp.name)}</h2>
+            <small>Automatically generated from attendance, GPS geofence, meetings &amp; breaks (zero double-counting)</small>
+          </div>
+          <input type="date" aria-label="Timeline date" value="${D.esc(timelineDate)}" onchange="IKAN_APP.setSalesFilter('timelineDate', this.value)">
+        </div>
+        ${attForDate ? `
+          <div class="grid-6 mb-16">
+            <div class="kpi-card" style="padding:10px"><span class="kpi-label">Total Work</span><strong>${D.fmtDuration(daySum.net)}</strong></div>
+            <div class="kpi-card" style="padding:10px"><span class="kpi-label">Office</span><strong>${D.fmtDuration(daySum.office)}</strong></div>
+            <div class="kpi-card" style="padding:10px"><span class="kpi-label">Meetings</span><strong>${D.fmtDuration(daySum.meeting)}</strong></div>
+            <div class="kpi-card" style="padding:10px"><span class="kpi-label">Travel</span><strong>${D.fmtDuration(daySum.travel)}</strong></div>
+            <div class="kpi-card" style="padding:10px"><span class="kpi-label">Break (Incl.)</span><strong>${D.fmtDuration(daySum.breakMins)}</strong></div>
+            <div class="kpi-card" style="padding:10px"><span class="kpi-label">Est. Distance</span><strong>${daySum.travelKm} km</strong></div>
+          </div>
+          <div class="timeline">
+            ${events.map(ev => `
+              <div class="timeline-row">
+                <span class="timeline-time">${D.esc(ev.time)}</span>
+                <span class="dot ${ev.mode === 'AUTO' ? 'dot-green' : 'dot-blue'}"></span>
+                <div>
+                  <strong>${D.esc(ev.label)}</strong>${ev.durationMins ? ` <span class="badge badge-slate">${ev.durationMins} min</span>` : ''}
+                  ${ev.lat && ev.lng ? `<div><small><a target="_blank" rel="noreferrer" href="https://www.google.com/maps?q=${ev.lat},${ev.lng}">${ev.lat}, ${ev.lng} ↗</a></small></div>` : ''}
+                </div>
+                <span class="badge ${ev.mode === 'AUTO' ? 'badge-green' : 'badge-blue'}">${D.esc(ev.status || ev.mode)}</span>
+              </div>
+            `).join('')}
+          </div>
+        ` : `<p class="muted" style="padding:12px 0">No recorded shift timeline for ${D.fmtDate(timelineDate)}. Select any recorded shift date above to inspect full activity history.</p>`}
       </div>
 
       <div class="card">
@@ -751,10 +783,10 @@
     const st = D.getState();
     const today = D.todayIso();
     const statuses = D.SALES_TEAM.map(s => ({ ...s, status: D.getEmployeeStatus(s.id) }));
-    const onDuty = statuses.filter(s => s.status.code === 'onduty' || s.status.code === 'break').length;
+    const onDuty = statuses.filter(s => ['office', 'field', 'meeting', 'break', 'gps_unavailable'].includes(s.status.code)).length;
     const onLeave = statuses.filter(s => s.status.code === 'leave').length;
-    const inOffice = statuses.filter(s => s.status.label.toLowerCase().includes('office')).length;
-    const inField = statuses.filter(s => s.status.label.toLowerCase().includes('field')).length;
+    const inOffice = statuses.filter(s => s.status.code === 'office').length;
+    const inField = statuses.filter(s => ['field', 'meeting'].includes(s.status.code)).length;
     const todayVisits = st.visits.filter(v => v.date === today);
     const yearVisits = st.visits.filter(v => ctx.year === 'All years' || (v.date || '').startsWith(ctx.year));
     const latestVisits = [...st.visits].sort((a, b) => (b.date || '').localeCompare(a.date || '')).slice(0, 5);
@@ -1034,6 +1066,15 @@
               <div class="field"><label>Shift Start</label><input type="time" name="shiftStart" value="${st.settings.shiftStart}" required></div>
               <div class="field"><label>Shift End</label><input type="time" name="shiftEnd" value="${st.settings.shiftEnd}" required></div>
               <div class="field"><label>TV Rotation (seconds)</label><input type="number" min="5" name="tvRotationSeconds" value="${st.settings.tvRotationSeconds}" required></div>
+              <div class="field"><label>GPS Log Retention (days)</label><input type="number" min="7" max="365" name="gpsRetentionDays" value="${st.settings.gpsRetentionDays || 90}" required></div>
+            </div>
+            <div style="border-top:1px solid var(--border);margin-top:12px;padding-top:12px">
+              <strong style="display:block;margin-bottom:8px;font-size:13px">Smart Notifications</strong>
+              <div class="grid-2" style="gap:6px;font-size:12.5px">
+                ${[['forgottenCheckIn', 'Forgotten check-in'], ['forgottenCheckOut', 'Forgotten checkout'], ['gpsDisabled', 'GPS disabled alert'], ['pendingReports', 'Pending drafts'], ['tasks', 'Task reminders'], ['leave', 'Leave updates'], ['syncFailure', 'Sync failure']].map(([k, lbl]) => `
+                  <label class="row" style="gap:6px;cursor:pointer"><input type="checkbox" name="ntf_${k}" ${(st.settings.notificationsConfig || {})[k] !== false ? 'checked' : ''} style="width:auto"> ${lbl}</label>
+                `).join('')}
+              </div>
             </div>
             <button type="submit" class="btn-primary mt-12">Save Policy Settings</button>
           </form>
@@ -1309,7 +1350,17 @@
     s.shiftStart = fd.shiftStart;
     s.shiftEnd = fd.shiftEnd;
     s.tvRotationSeconds = Number(fd.tvRotationSeconds);
-    D.saveState('Updated office & policy settings', 'admin');
+    s.gpsRetentionDays = Number(fd.gpsRetentionDays || 90);
+    s.notificationsConfig = {
+      forgottenCheckIn: fd.ntf_forgottenCheckIn === 'on',
+      forgottenCheckOut: fd.ntf_forgottenCheckOut === 'on',
+      gpsDisabled: fd.ntf_gpsDisabled === 'on',
+      pendingReports: fd.ntf_pendingReports === 'on',
+      tasks: fd.ntf_tasks === 'on',
+      leave: fd.ntf_leave === 'on',
+      syncFailure: fd.ntf_syncFailure === 'on'
+    };
+    D.saveState('Updated office, GPS retention & notification settings', 'admin');
     C.toast('Policy settings saved.');
     global.IKAN_APP.render();
   }

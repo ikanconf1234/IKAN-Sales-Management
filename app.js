@@ -80,6 +80,7 @@
     const menu = getMenu(ctx.user);
     const pendingLeaves = st.leaveRequests.filter(r => r.status === 'Pending').length;
     const openTasks = st.tasks.filter(t => isStaff ? (t.salespersonId === ctx.user.id && t.status !== 'Completed') : t.status !== 'Completed').length;
+    const smartAlerts = D.getSmartAlerts(ctx.user, C.getLiveGpsState ? C.getLiveGpsState() : null);
 
     const titles = {
       overview: isStaff ? `Good day, ${ctx.user.name}` : 'Main Management Dashboard',
@@ -145,7 +146,8 @@
             <span class="topbar-title">Sales &amp; Employee Management</span>
           </div>
           <div class="topbar-meta">
-            <span class="topbar-pill hide-mobile">${cloudConnected ? 'Cloud Sync Connected' : 'Local Workspace'}</span>
+            <span class="topbar-pill hide-mobile">${st.lastSyncError ? 'Offline / Retry Pending' : (cloudConnected ? 'Cloud Sync Connected' : 'Local Workspace')}</span>
+            <button type="button" class="topbar-btn" onclick="IKAN_APP.openNotifications()">Alerts${smartAlerts.length ? ` (${smartAlerts.length})` : ''}</button>
             ${!isStaff ? `<button type="button" class="topbar-btn hide-mobile" onclick="IKAN_APP.nav('tv')">TV Mode</button>` : ''}
             <button type="button" class="topbar-btn" onclick="IKAN_APP.logout()">Sign Out</button>
           </div>
@@ -272,6 +274,18 @@
   function updateVisitFilter(k, v) { ctx.visitFilter[k] = v; render(); }
   function resetVisitFilters() { ctx.visitFilter = {}; ctx.year = 'All years'; render(); }
 
+  function openNotifications() {
+    const alerts = D.getSmartAlerts(ctx.user, C.getLiveGpsState ? C.getLiveGpsState() : null);
+    C.openModal('Smart Notifications & Alerts', alerts.length
+      ? `<div class="stack">${alerts.map(a => `
+          <div class="card" style="padding:12px 14px;border-left:4px solid ${a.level === 'red' ? 'var(--red-600)' : (a.level === 'amber' ? 'var(--amber-700)' : (a.level === 'green' ? 'var(--green-600)' : 'var(--blue-500)'))}">
+            <strong>${D.esc(a.title)}</strong>
+            <div class="muted" style="margin-top:2px">${D.esc(a.text)}</div>
+          </div>
+        `).join('')}</div>`
+      : `<p class="muted">No active alerts right now. All attendance, GPS, reports, and tasks are up to date.</p>`);
+  }
+
   global.IKAN_APP = {
     render,
     handleLogin,
@@ -280,6 +294,7 @@
     nav,
     setSubTab,
     openEmployeeProfile,
+    openNotifications,
     toggleSidebar,
     closeSidebarIfOpen,
     setYear,
