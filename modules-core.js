@@ -757,12 +757,9 @@
               <small>Smart customer autofill enabled from ${st.visits.length} verified records</small>
             </div>
             <div class="row">
-              <span class="badge badge-blue">MANUAL ENTRY</span>
-              ${!d.startTime
-                ? `<button type="button" class="btn-sm btn-green" onclick="IKAN_CORE.markMeetingTime('start')">Start Meeting Timer</button>`
-                : (!d.endTime
-                  ? `<button type="button" class="btn-sm btn-red" onclick="IKAN_CORE.markMeetingTime('end')">End Meeting (${d.startTime})</button>`
-                  : `<span class="badge badge-green">${d.startTime} – ${d.endTime}</span>`)}
+              ${d.startTime && d.endTime
+                ? `<span class="badge badge-green">${D.esc(d.startTime)} – ${D.esc(d.endTime)}${d.durationMins ? ` (${d.durationMins} min)` : ''}</span>`
+                : `<span class="badge badge-blue">Auto timestamp on submit</span>`}
             </div>
           </div>
 
