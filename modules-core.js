@@ -709,8 +709,8 @@
               <input type="date" name="date" required value="${D.esc(d.date)}" oninput="IKAN_CORE.syncDraftField('date', this.value)">
             </div>
             <div class="field">
-              <label>Company Name * (type to autofill)</label>
-              <input type="text" name="companyName" list="ikan-company-list" required placeholder="Start typing customer name..." value="${D.esc(d.companyName)}" onchange="IKAN_CORE.autofillCustomer(this.value)" oninput="IKAN_CORE.syncDraftField('companyName', this.value)">
+              <label>Company Name *</label>
+              <input type="text" name="companyName" list="ikan-company-list" required placeholder="Type company (auto-fills)..." value="${D.esc(d.companyName)}" onchange="IKAN_CORE.autofillCustomer(this.value)" oninput="IKAN_CORE.syncDraftField('companyName', this.value)">
               <datalist id="ikan-company-list">
                 ${companyNames.map(c => `<option value="${D.esc(c)}"></option>`).join('')}
               </datalist>
@@ -768,23 +768,22 @@
           <div class="between mb-16" style="background:var(--blue-100);color:#1d5d96;padding:10px 14px;border-radius:9px;font-size:13px;font-weight:600">
             <span>
               ${d.latitude && d.longitude
-                ? `GPS captured: ${d.latitude}, ${d.longitude}`
-                : 'GPS & meeting start/end timestamps captured automatically on capture/submit'}
+                ? `GPS ready: ${d.latitude}, ${d.longitude}`
+                : 'GPS coordinates & timestamps are attached automatically on submit'}
             </span>
-            <button type="button" class="btn-sm" onclick="IKAN_CORE.captureMeetingGps()">Capture GPS</button>
+            <span class="badge badge-green">AUTOMATIC</span>
           </div>
 
-          <div class="grid-2">
-            <button type="button" class="btn-primary btn-lg" onclick="IKAN_CORE.addAnotherMeeting()">+ Add Meeting</button>
-            <button type="submit" class="btn-green btn-lg">Submit Meeting Report</button>
+          <div class="row">
+            <button type="submit" class="btn-green btn-lg" style="flex:1">Submit Meeting Report</button>
           </div>
         </form>
 
         <!-- Right Panel: Multiple Entries Drafts (Page 8) -->
         <div class="card stack" style="align-content:start">
           <div>
-            <h2>Multiple entries</h2>
-            <small>No daily limit. Edit or remove drafts before submitting.</small>
+            <h2>Multiple meetings today</h2>
+            <small>Need to log more than one meeting? Add drafts below.</small>
           </div>
           <div class="stack" style="gap:10px">
             ${MEETING_DRAFTS.map((dr, idx) => `
@@ -797,7 +796,7 @@
               </div>
             `).join('')}
           </div>
-          <button type="button" class="btn-sm" style="width:100%" onclick="IKAN_CORE.addAnotherMeeting()">+ Add another meeting</button>
+          <button type="button" class="btn-primary" style="width:100%" onclick="IKAN_CORE.addAnotherMeeting()">+ Add Another Meeting</button>
           ${MEETING_DRAFTS.length > 1 ? `<button type="button" class="btn-green" style="width:100%" onclick="IKAN_CORE.submitAllDrafts()">Submit All ${MEETING_DRAFTS.length} Meetings</button>` : ''}
           <small class="muted">Each submitted meeting becomes one permanent visit record in Visit Submission Reports.</small>
         </div>
@@ -1413,6 +1412,9 @@
 
   function saveDraftAsVisit(d, user) {
     const st = D.getState();
+    const att = D.getTodayAttendance(user.id);
+    const lat = d.latitude || (att && att.lastLat) || '';
+    const lng = d.longitude || (att && att.lastLng) || '';
     const visit = {
       recordId: D.uid('visit'),
       id: st.visits.length,
@@ -1430,19 +1432,30 @@
       meetingType: d.meetingType || 'Other',
       description: d.description.trim(),
       remarks: d.remarks.trim(),
-      latitude: d.latitude || '',
-      longitude: d.longitude || '',
-      googleMapsLink: d.latitude && d.longitude ? `https://www.google.com/maps?q=${d.latitude},${d.longitude}` : '',
+      latitude: lat,
+      longitude: lng,
+      googleMapsLink: lat && lng ? `https://www.google.com/maps?q=${lat},${lng}` : '',
       startTime: d.startTime || '',
       endTime: d.endTime || D.nowTimeHm(),
       timestamp: new Date().toISOString()
     };
     st.visits.unshift(visit);
-    const att = D.getTodayAttendance(user.id);
     if (att) {
       att.events.push({ time: D.nowTimeHm(), label: `Submitted meeting: ${visit.companyName}`, mode: 'MANUAL', lat: visit.latitude, lng: visit.longitude });
     }
     return visit;
+  }
+
+  function isDuplicateVisit(d, user) {
+    const dt = d.date || D.todayIso();
+    const comp = (d.companyName || '').trim().toLowerCase();
+    const desc = (d.description || '').trim().toLowerCase();
+    return D.getState().visits.some(v =>
+      v.salespersonId === user.id &&
+      v.date === dt &&
+      (v.companyName || '').trim().toLowerCase() === comp &&
+      (v.description || '').trim().toLowerCase() === desc
+    );
   }
 
   function submitCurrentMeeting(e) {
@@ -1451,6 +1464,7 @@
     if (!user || user.role !== 'salesperson') return;
     const d = MEETING_DRAFTS[ACTIVE_DRAFT_IDX];
     if (!d.companyName || !d.personName || !d.description) return toast('Please fill required meeting fields.', true);
+    if (isDuplicateVisit(d, user)) return toast('This exact meeting report was already submitted today (duplicate prevented).', true);
     const saved = saveDraftAsVisit(d, user);
     MEETING_DRAFTS.splice(ACTIVE_DRAFT_IDX, 1);
     if (!MEETING_DRAFTS.length) MEETING_DRAFTS = [createBlankDraft(user.id)];
