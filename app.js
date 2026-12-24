@@ -9,6 +9,7 @@
   const ctx = {
     user: D.loadSession(),
     page: 'overview',
+    subTab: { meetings: 'meeting', attendance: 'attendance', tasks: 'tasks' },
     year: '2026',
     selectedPerson: '',
     salesPerson: 'adil',
@@ -28,15 +29,11 @@
     if (user.role === 'salesperson') {
       return [
         { id: 'overview', label: 'Overview' },
-        { id: 'attendance', label: 'Attendance' },
-        { id: 'location', label: 'Live Location' },
-        { id: 'meeting', label: 'Daily Meeting Form' },
+        { id: 'meetings', label: 'Meetings & Visits' },
+        { id: 'attendance', label: 'Attendance & GPS' },
         { id: 'leave', label: 'Leave & Vacation' },
-        { id: 'analytics', label: 'Attendance Analytics' },
         { id: 'sales', label: 'Sales Performance' },
-        { id: 'reports', label: 'Visit Reports' },
-        { id: 'tasks', label: 'My Tasks' },
-        { id: 'reviews', label: 'Meeting Review' }
+        { id: 'tasks', label: 'Tasks & Reviews' }
       ];
     }
     const mgmt = [
@@ -87,32 +84,54 @@
     const titles = {
       overview: isStaff ? `Good day, ${ctx.user.name}` : 'Main Management Dashboard',
       profiles: 'Employee Profiles',
-      attendance: '01 | Daily Work Attendance',
+      meetings: 'Meetings & Visit Reports',
+      attendance: isStaff ? 'Attendance, GPS & Analytics' : '01 | Daily Work Attendance',
       location: '02 | Automatic GPS & Movement Tracking',
       meeting: '03 | Daily Sales Meeting Form',
-      leave: isStaff ? '04 | Sick Leave, Annual Leave & Vacation' : '04 | Leave Approvals & Vacation Planner',
+      leave: isStaff ? 'Leave & Vacation' : '04 | Leave Approvals & Vacation Planner',
       analytics: '05 | Attendance Analytics',
-      sales: '06 | Sales Performance',
+      sales: 'Sales Performance',
       reports: '07 | Visit Submission Reports',
-      tasks: '08 | Multiple Task Management',
+      tasks: isStaff ? 'Tasks & Meeting Reviews' : '08 | Multiple Task Management',
       reviews: '09 | Sales Meeting Review',
       admin: 'Private Backend Control'
     };
 
-    const bodyHtml = ({
-      overview: () => isStaff ? C.renderSalesOverview(ctx) : M.renderManagementOverview(ctx),
-      profiles: () => M.renderEmployeeProfiles(ctx),
-      attendance: () => C.renderAttendance(ctx),
-      location: () => C.renderLiveLocation(ctx),
-      meeting: () => C.renderDailyMeeting(ctx),
-      leave: () => C.renderLeave(ctx),
-      analytics: () => C.renderAttendanceAnalytics(ctx),
-      sales: () => M.renderSalesPerformance(ctx),
-      reports: () => M.renderVisitReports(ctx),
-      tasks: () => M.renderTasks(ctx),
-      reviews: () => M.renderMeetingReviews(ctx),
-      admin: () => M.renderAdminConsole(ctx)
-    }[ctx.page] || (() => isStaff ? C.renderSalesOverview(ctx) : M.renderManagementOverview(ctx)))();
+    function subTabsBar(group, items) {
+      const activeSub = ctx.subTab[group] || items[0][0];
+      return `<div class="seg-tabs mb-16 no-print">${items.map(([k, lbl]) => `<button type="button" class="${activeSub === k ? 'active' : ''}" onclick="IKAN_APP.setSubTab('${group}','${k}')">${D.esc(lbl)}</button>`).join('')}</div>`;
+    }
+
+    let bodyHtml = '';
+    if (isStaff && ctx.page === 'meetings') {
+      const sub = ctx.subTab.meetings || 'meeting';
+      const myVisitsCnt = st.visits.filter(v => v.salespersonId === ctx.user.id).length;
+      bodyHtml = subTabsBar('meetings', [['meeting', 'New Meeting Form'], ['reports', `My Visit Reports (${myVisitsCnt})`]]) +
+        (sub === 'reports' ? M.renderVisitReports(ctx) : C.renderDailyMeeting(ctx));
+    } else if (isStaff && ctx.page === 'attendance') {
+      const sub = ctx.subTab.attendance || 'attendance';
+      bodyHtml = subTabsBar('attendance', [['attendance', 'Daily Control'], ['location', 'Live GPS Map'], ['analytics', 'Analytics']]) +
+        (sub === 'location' ? C.renderLiveLocation(ctx) : (sub === 'analytics' ? C.renderAttendanceAnalytics(ctx) : C.renderAttendance(ctx)));
+    } else if (isStaff && ctx.page === 'tasks') {
+      const sub = ctx.subTab.tasks || 'tasks';
+      bodyHtml = subTabsBar('tasks', [['tasks', 'My Tasks Board'], ['reviews', 'Meeting Reviews']]) +
+        (sub === 'reviews' ? M.renderMeetingReviews(ctx) : M.renderTasks(ctx));
+    } else {
+      bodyHtml = ({
+        overview: () => isStaff ? C.renderSalesOverview(ctx) : M.renderManagementOverview(ctx),
+        profiles: () => M.renderEmployeeProfiles(ctx),
+        attendance: () => C.renderAttendance(ctx),
+        location: () => C.renderLiveLocation(ctx),
+        meeting: () => C.renderDailyMeeting(ctx),
+        leave: () => C.renderLeave(ctx),
+        analytics: () => C.renderAttendanceAnalytics(ctx),
+        sales: () => M.renderSalesPerformance(ctx),
+        reports: () => M.renderVisitReports(ctx),
+        tasks: () => M.renderTasks(ctx),
+        reviews: () => M.renderMeetingReviews(ctx),
+        admin: () => M.renderAdminConsole(ctx)
+      }[ctx.page] || (() => isStaff ? C.renderSalesOverview(ctx) : M.renderManagementOverview(ctx)))();
+    }
 
     const showGlobalYear = ['overview', 'profiles'].includes(ctx.page);
     const cloudConnected = Boolean(st.settings.appsScriptUrl);
@@ -216,10 +235,24 @@
   }
 
   function nav(pageId) {
-    ctx.page = pageId;
+    if (ctx.user && ctx.user.role === 'salesperson') {
+      if (pageId === 'meeting') { ctx.page = 'meetings'; ctx.subTab.meetings = 'meeting'; }
+      else if (pageId === 'reports') { ctx.page = 'meetings'; ctx.subTab.meetings = 'reports'; }
+      else if (pageId === 'location') { ctx.page = 'attendance'; ctx.subTab.attendance = 'location'; }
+      else if (pageId === 'analytics') { ctx.page = 'attendance'; ctx.subTab.attendance = 'analytics'; }
+      else if (pageId === 'reviews') { ctx.page = 'tasks'; ctx.subTab.tasks = 'reviews'; }
+      else { ctx.page = pageId; }
+    } else {
+      ctx.page = pageId;
+    }
     ctx.sidebarOpen = false;
     render();
     window.scrollTo({ top: 0, behavior: 'instant' });
+  }
+
+  function setSubTab(group, sub) {
+    ctx.subTab[group] = sub;
+    render();
   }
 
   function openEmployeeProfile(spId) {
@@ -245,6 +278,7 @@
     quickSwitch,
     logout,
     nav,
+    setSubTab,
     openEmployeeProfile,
     toggleSidebar,
     closeSidebarIfOpen,
