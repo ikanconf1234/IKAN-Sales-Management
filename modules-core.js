@@ -158,9 +158,9 @@
       ? 'Sales Team<br>Portal'
       : (isMgmtOnly ? 'Management<br>Dashboard' : 'Sales &amp; Employee<br>Management System');
     const portalDesc = isSalesOnly
-      ? 'Personal workspace for daily attendance, live GPS visits, customer meeting reports, tasks, and leave requests.'
+      ? 'Building relationships. Driving growth.'
       : (isMgmtOnly
-        ? 'Executive oversight for team attendance, live field map, visit reports, leave approvals, sales targets, and office TV display.'
+        ? 'Empowering leadership. Driving performance.'
         : 'One connected workspace for daily sales activity, attendance, GPS visits, leave management, and team performance.');
     const signInSub = isSalesOnly
       ? 'Sign in with your IKAN salesperson credentials'
